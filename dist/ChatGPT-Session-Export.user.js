@@ -263,6 +263,135 @@
     }
     return out.join("\n");
   }
+  const svgTags = new Set(
+    "g defs rect circle ellipse line polyline polygon path tspan textpath title desc style lineargradient radialgradient stop clippath mask pattern use symbol filter fedropshadow fegaussianblur foreignobject image".split(" ")
+  );
+  function readTag(s, i) {
+    if (s[i] !== "<") return null;
+    let j = i + 1;
+    if (s[j] === "/") j++;
+    const start = j;
+    while (j < s.length && /[A-Za-z0-9:-]/.test(s[j])) j++;
+    if (j === start) return null;
+    const name = s.slice(start, j).toLowerCase();
+    let quote = "";
+    for (; j < s.length; j++) {
+      const c = s[j];
+      if (quote) {
+        if (c === quote) quote = "";
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === ">") {
+        const raw = s.slice(i, j + 1);
+        return {
+          name,
+          closing: s[i + 1] === "/",
+          selfClosing: /\/\s*>$/.test(raw),
+          end: j + 1
+        };
+      } else if (c === "<") return null;
+    }
+    return null;
+  }
+  function cleanComponents(s) {
+    let out = "", i = 0, fence = null, svgDepth = 0;
+    while (i < s.length) {
+      const lineStart = i === 0 || s[i - 1] === "\n";
+      if (lineStart) {
+        const nl = s.indexOf("\n", i);
+        const line = s.slice(i, nl === -1 ? s.length : nl);
+        if (fence) {
+          out += line + (nl === -1 ? "" : "\n");
+          const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+          if (close && close[1][0] === fence[0] && close[1].length >= fence.length)
+            fence = null;
+          i = nl === -1 ? s.length : nl + 1;
+          continue;
+        }
+        const open2 = line.match(/^ {0,3}(`{3,}|~{3,})/);
+        if (open2) {
+          fence = open2[1];
+          out += line + (nl === -1 ? "" : "\n");
+          i = nl === -1 ? s.length : nl + 1;
+          continue;
+        }
+      }
+      if (s[i] === "`") {
+        let ticks = 0;
+        while (s[i + ticks] === "`") ticks++;
+        let j = i + ticks;
+        while (j < s.length) {
+          if (s[j] !== "`") {
+            j++;
+            continue;
+          }
+          let close = 0;
+          while (s[j + close] === "`") close++;
+          if (close === ticks) break;
+          j += close;
+        }
+        const end = j < s.length ? j + ticks : i + ticks;
+        out += s.slice(i, end);
+        i = end;
+        continue;
+      }
+      if (s[i] === "<") {
+        const tag = readTag(s, i);
+        if (tag) {
+          if (tag.name === "svg") {
+            if (tag.closing) svgDepth = Math.max(0, svgDepth - 1);
+            else if (!tag.selfClosing) svgDepth++;
+            out += "\n";
+            i = tag.end;
+            continue;
+          }
+          if (svgDepth > 0 && svgTags.has(tag.name)) {
+            if (tag.name === "style" && !tag.closing && !tag.selfClosing) {
+              const rest = s.slice(tag.end);
+              const close = /<\/style\s*>/i.exec(rest);
+              i = close ? tag.end + close.index + close[0].length : s.length;
+              continue;
+            }
+            if (tag.name === "text" || tag.name === "title" || tag.name === "desc") {
+              if (tag.closing) out += "\n";
+            } else if (tag.name === "tspan") {
+              if (tag.closing) out += " ";
+            }
+            i = tag.end;
+            continue;
+          }
+          if ([
+            "card",
+            "box",
+            "row",
+            "col",
+            "column",
+            "stack",
+            "list",
+            "list-item"
+          ].includes(tag.name)) {
+            out += "\n";
+            i = tag.end;
+            continue;
+          } else if (tag.name === "spacer") {
+            out += " ";
+            i = tag.end;
+            continue;
+          } else if (tag.name === "divider" || tag.name === "br") {
+            out += "\n";
+            i = tag.end;
+            continue;
+          } else if (["badge", "icon", "text", "caption"].includes(tag.name)) {
+            if (tag.closing && (tag.name === "text" || tag.name === "caption"))
+              out += "\n";
+            i = tag.end;
+            continue;
+          }
+        }
+      }
+      out += s[i++];
+    }
+    return out;
+  }
   function cleanBadges(s) {
     let f = null;
     return s.split("\n").map((l) => {
@@ -420,7 +549,10 @@
         source: "api",
         stableId: true,
         seq: null,
-        content: { text: cleanBadges(cleanBoxes(rawFor(m))), raw: true },
+        content: {
+          text: cleanBadges(cleanComponents(cleanBoxes(rawFor(m)))),
+          raw: true
+        },
         labels: []
       };
     });
@@ -760,7 +892,7 @@
   }
   let renderer;
   function renderRaw(s) {
-    s = cleanBadges(cleanBoxes(s));
+    s = cleanBadges(cleanComponents(cleanBoxes(s)));
     if (!renderer) {
       if (typeof markdownit !== "function" || typeof texmath !== "function" || typeof katex === "undefined")
         throw Error("渲染依赖不可用");
@@ -818,7 +950,9 @@
   );
   const longTick = (s) => Math.max(0, ...(s.match(/[\u0060]+/g) || []).map((t) => t.length));
   function md(n) {
-    if ("text" in n && (n.math || n.raw)) return n.text;
+    if ("text" in n && n.math) return n.text;
+    if ("text" in n && n.raw)
+      return cleanBadges(cleanComponents(cleanBoxes(n.text)));
     if ("text" in n) return n.text.replace(/[\\*_~<>\u0060\[\]]/g, "\\$&");
     const v = () => n.c.map(md).join("");
     switch (n.k) {

@@ -5,7 +5,8 @@ import { createRequire } from "node:module";
 import { JSDOM } from "jsdom";
 import { markdown, htmlFile } from "../src/exporters/document";
 import { collect } from "../src/adapters/dom";
-import { rawFor, cleanBoxes } from "../src/parser/components";
+import { decodePage } from "../src/adapters/api";
+import { rawFor, cleanBoxes, cleanComponents } from "../src/parser/components";
 import type { Message } from "../src/domain/model";
 const require = createRequire(import.meta.url);
 beforeAll(() => {
@@ -67,6 +68,75 @@ describe("document formats", () => {
     expect(cleanBoxes("<box>\n<text>hello</text>\n</box>")).not.toContain(
       "<box>",
     );
+  });
+  it("removes genui card and SVG markup while preserving labels", () => {
+    const raw =
+      '<card gap={2}> <svg viewBox="0 0 340 290" width="100%"> <rect x="70" y="8" width="200" height="46" rx="8" fill="#64748b" fillOpacity=".12" stroke="#64748b"/> <text x="84" y="36">XiaoyaTV Web 前端</text> <path d="M170 54 V84" stroke="#64748b" strokeWidth="1.5"/> <text x="84" y="72">选择影片 · 点击投屏</text> </svg> </card>';
+    const cleaned = cleanComponents(raw);
+    for (const tag of ["<card", "<svg", "<rect", "<path", "<text"])
+      expect(cleaned).not.toContain(tag);
+    expect(cleaned).toContain("XiaoyaTV Web 前端");
+    expect(cleaned).toContain("选择影片 · 点击投屏");
+  });
+  it("renders genui markup as readable HTML instead of escaped tags", () => {
+    const html = htmlFile(
+      out(
+        "<card gap={3}> 24:36 / 01:42:18 <spacer/> 投屏 选择投屏设备 <spacer/> 客厅红米电视 R70A DLNA </card>",
+      ),
+    );
+    const article = new JSDOM(html).window.document.querySelector("article")!;
+    expect(article.textContent).not.toContain("<card");
+    expect(article.textContent).not.toContain("<spacer");
+    expect(article.textContent).toContain("24:36 / 01:42:18");
+    expect(article.textContent).toContain("客厅红米电视 R70A DLNA");
+    expect(html).not.toContain("&lt;card");
+  });
+  it("cleans genui markup in Markdown export too", () => {
+    const md = markdown(
+      out(
+        '<card gap={2}><svg><text>架构标签</text><path d="M0 0"/></svg></card>',
+      ),
+    );
+    expect(md).toContain("架构标签");
+    expect(md).not.toContain("<card");
+    expect(md).not.toContain("<path");
+  });
+  it("does not alter component tags inside code fences or inline code", () => {
+    const fenced = "```html\n<card><svg><text>keep</text></svg></card>\n```";
+    expect(cleanComponents(fenced)).toBe(fenced);
+    const inline = "Use `<card>` and `<svg>` literally.";
+    expect(cleanComponents(inline)).toBe(inline);
+  });
+  it("drops SVG style blocks and supports quoted > in attributes", () => {
+    const cleaned = cleanComponents(
+      '<svg><style>.a{fill:red}</style><text>Hi</text></svg><card title="a > b">Ok</card>',
+    );
+    expect(cleaned).not.toContain(".a");
+    expect(cleaned).not.toContain("<style");
+    expect(cleaned).toContain("Hi");
+    expect(cleaned).toContain("Ok");
+  });
+  it("cleans genui markup when decoding API messages", () => {
+    const page = decodePage({
+      messages: [
+        {
+          id: "m1",
+          author: { role: "assistant" },
+          channel: "final",
+          recipient: "all",
+          content: {
+            parts: [
+              '<card gap={2}><svg><text>架构标签</text><path d="M0 0"/></svg></card>',
+            ],
+          },
+        },
+      ],
+      page_info: { start_cursor: null, has_previous_page: false },
+    });
+    const content = page.records[0].content;
+    expect("text" in content ? content.text : "").toContain("架构标签");
+    expect("text" in content ? content.text : "").not.toContain("<card");
+    expect("text" in content ? content.text : "").not.toContain("<path");
   });
   it("collects DOM content and filters controls/media", () => {
     document.body.innerHTML =

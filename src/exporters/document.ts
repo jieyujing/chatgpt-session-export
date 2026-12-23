@@ -34,7 +34,7 @@ declare const texmath: (...args: never[]) => unknown;
 declare const katex: {
   renderToString(tex: string, options: Record<string, unknown>): string;
 };
-import { cleanBoxes, cleanBadges } from "../parser/components";
+import { cleanBoxes, cleanComponents, cleanBadges } from "../parser/components";
 import type {
   ContentNode,
   ExportDocument,
@@ -70,7 +70,7 @@ function codeBlockHtml(lang: string, codeHtml: string): string {
 }
 let renderer: MarkdownRenderer | undefined;
 function renderRaw(s: string) {
-  s = cleanBadges(cleanBoxes(s));
+  s = cleanBadges(cleanComponents(cleanBoxes(s)));
   if (!renderer) {
     if (
       typeof markdownit !== "function" ||
@@ -148,7 +148,9 @@ const block = new Set(
 const longTick = (s: string) =>
   Math.max(0, ...(s.match(/[\u0060]+/g) || []).map((t) => t.length));
 function md(n: ContentNode): string {
-  if ("text" in n && (n.math || n.raw)) return n.text;
+  if ("text" in n && n.math) return n.text;
+  if ("text" in n && n.raw)
+    return cleanBadges(cleanComponents(cleanBoxes(n.text)));
   if ("text" in n) return n.text.replace(/[\\*_~<>\u0060\[\]]/g, "\\$&");
   const v = () => n.c.map(md).join("");
   switch (n.k) {
