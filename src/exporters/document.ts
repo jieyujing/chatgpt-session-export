@@ -15,7 +15,14 @@ interface MarkdownRenderer {
     };
   };
   renderer: {
-    rules: { image?: (tokens: { content?: string }[], i: number) => string };
+    rules: {
+      image?: (tokens: { content?: string }[], i: number) => string;
+      fence?: (
+        tokens: { content?: string; info?: string }[],
+        i: number,
+      ) => string;
+      code_block?: (tokens: { content?: string }[], i: number) => string;
+    };
   };
   render(text: string): string;
 }
@@ -28,7 +35,12 @@ declare const katex: {
   renderToString(tex: string, options: Record<string, unknown>): string;
 };
 import { cleanBoxes, cleanBadges } from "../parser/components";
-import type { ContentNode, ExportDocument, Message } from "../domain/model";
+import type {
+  ContentNode,
+  ExportDocument,
+  Message,
+  Role,
+} from "../domain/model";
 const tick = String.fromCharCode(96);
 const esc = (s: unknown) =>
   String(s).replace(
@@ -44,6 +56,18 @@ const esc = (s: unknown) =>
         }) as Record<string, string>
       )[c],
   );
+function codeBlockHtml(lang: string, codeHtml: string): string {
+  const language = (lang || "").trim().split(/\s+/)[0] || "";
+  return (
+    '<div class="code-block"><div class="code-toolbar"><span class="code-language">' +
+    esc(language || "代码") +
+    '</span><button type="button" class="copy-code" aria-label="复制代码">复制代码</button></div><pre><code' +
+    (language ? ' class="language-' + esc(language) + '"' : "") +
+    ">" +
+    codeHtml +
+    "</code></pre></div>"
+  );
+}
 let renderer: MarkdownRenderer | undefined;
 function renderRaw(s: string) {
   s = cleanBadges(cleanBoxes(s));
@@ -80,6 +104,10 @@ function renderRaw(s: string) {
     );
     renderer.renderer.rules.image = (tokens, i) =>
       "[图片未导出：" + esc(tokens[i].content || "图片") + "]";
+    renderer.renderer.rules.fence = (tokens, i) =>
+      codeBlockHtml(tokens[i].info || "", esc(tokens[i].content || "")) + "\n";
+    renderer.renderer.rules.code_block = (tokens, i) =>
+      codeBlockHtml("", esc(tokens[i].content || "")) + "\n";
   }
   return renderer.render(s);
 }
@@ -99,6 +127,7 @@ function html(n: ContentNode): string {
   }
   if ("text" in n) return esc(n.text);
   if (n.k === "br" || n.k === "hr") return "<" + n.k + ">";
+  if (n.k === "pre") return codeBlockHtml(n.lang || "", esc(plain(n)));
   return (
     "<" +
     n.k +
@@ -236,15 +265,77 @@ function md(n: ContentNode): string {
   }
 }
 const labels = { user: "问题", assistant: "回答" };
+const avatarMarks: Record<Role, string> = {
+  user: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="3.5" fill="currentColor"/><path fill="currentColor" d="M4.5 20.5c0-3.7 3.4-6.2 7.5-6.2s7.5 2.5 7.5 6.2v.5h-15z"/></svg>',
+  assistant:
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 2.2l2.3 6.1 6.3 1.7-6.3 1.8L12 18l-2.3-6.2L3.4 10l6.3-1.7L12 2.2z"/><circle cx="18.2" cy="18" r="1.8" fill="currentColor"/></svg>',
+};
+const avatarNames: Record<Role, string> = {
+  user: "用户头像",
+  assistant: "助手头像",
+};
+function avatar(role: Role): string {
+  const key: Role = role === "user" ? "user" : "assistant";
+  return (
+    '<span class="avatar avatar-' +
+    key +
+    '" data-role="' +
+    key +
+    '" role="img" aria-label="' +
+    avatarNames[key] +
+    '">' +
+    avatarMarks[key] +
+    "</span>"
+  );
+}
 const style =
   ":root{color-scheme:light}*{box-sizing:border-box}body{max-width:900px;margin:36px auto;padding:0 24px;font:16px/1.65 system-ui,-apple-system,sans-serif;color:#142231;background:#fff;overflow-wrap:anywhere}h1{font-size:27px}small{color:#486076}article{margin:20px 0;padding:16px;border:1px solid #d6e0e9;border-radius:10px}article h1{font-size:26px}article h2{font-size:23px}article h3{font-size:21px}article h4{font-size:19px}article h5{font-size:18px}article h6{font-size:17px}pre{background:#f1f5f8;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;max-width:100%;width:100%;table-layout:fixed}td,th{border:1px solid #d6e0e9;padding:5px;text-align:left}blockquote{margin:8px 0;padding:0 12px;border-left:3px solid #a8bbce}a{color:#1b58a2}@page{size:A4;margin:16mm 13mm}@media print{body{margin:0;padding:0;max-width:none;font-size:10.5pt}article{border:none;margin:0 0 14pt;padding:0}h1,h2,h3{break-after:avoid-page}tr{break-inside:avoid-page}thead{display:table-header-group}}" +
-  "body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}";
+  "body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{display:flex;align-items:center;gap:6px;font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}.avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;color:#fff;overflow:hidden}.avatar svg{display:block;width:20px;height:20px}.avatar-user{background:#1b58a2}.avatar-assistant{background:#142231}.code-block{margin:12px 0;border:1px solid #d6e0e9;border-radius:8px;background:#f1f5f8;overflow:hidden}.code-toolbar{display:none}.js .code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #d6e0e9;background:#e7eef4;color:#486076;font-size:12px;line-height:1.4}.code-language{font-family:ui-monospace,monospace}.copy-code{appearance:none;border:1px solid #b9c9d6;border-radius:6px;background:#fff;color:#1b58a2;font:inherit;line-height:1.4;padding:2px 10px;cursor:pointer}.copy-code:hover{background:#eef4fa}.copy-code:focus-visible{outline:2px solid #1b58a2;outline-offset:1px}.copy-code.copied{color:#17604d;border-color:#8bb9a7}.code-block pre{margin:0;padding:12px;border-radius:0;background:transparent}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{.code-toolbar{display:none!important}.code-block{break-inside:avoid-page}article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}";
+const script = [
+  "(function(){",
+  "  document.documentElement.classList.add('js');",
+  "  function fallbackCopy(text){",
+  "    var area=document.createElement('textarea');",
+  "    area.value=text;",
+  "    area.setAttribute('readonly','');",
+  "    area.style.cssText='position:fixed;top:0;left:-9999px;opacity:0';",
+  "    document.body.appendChild(area);",
+  "    var ok=false;",
+  "    try{area.focus();area.select();area.setSelectionRange(0,area.value.length);ok=document.execCommand('copy');}catch(e){ok=false;}",
+  "    area.remove();",
+  "    return ok;",
+  "  }",
+  "  function copyText(text){",
+  "    if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function'){",
+  "      var pending;",
+  "      try{pending=navigator.clipboard.writeText(text);}catch(e){return Promise.resolve(fallbackCopy(text));}",
+  "      if(pending&&typeof pending.then==='function')return pending.then(function(){return true;},function(){return fallbackCopy(text);});",
+  "      return Promise.resolve(true);",
+  "    }",
+  "    return Promise.resolve(fallbackCopy(text));",
+  "  }",
+  "  document.addEventListener('click',function(event){",
+  "    var target=event.target;",
+  "    var button=target&&target.closest?target.closest('.copy-code'):null;",
+  "    if(!button)return;",
+  "    var block=button.closest('.code-block');",
+  "    var code=block?block.querySelector('pre code'):null;",
+  "    if(!code)return;",
+  "    copyText(code.textContent||'').then(function(ok){",
+  "      button.textContent=ok?'已复制':'复制失败';",
+  "      button.classList.toggle('copied',ok);",
+  "      if(button._copyTimer)clearTimeout(button._copyTimer);",
+  "      button._copyTimer=setTimeout(function(){button.textContent='复制代码';button.classList.remove('copied');},1600);",
+  "    });",
+  "  });",
+  "})();",
+].join("\n");
 function footer(m: Message) {
   return m.labels.length ? "[图片未导出：" + m.labels.join("、") + "]" : "";
 }
 function htmlFile(out: ExportDocument) {
   return (
-    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;"><title>' +
+    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; script-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;"><title>' +
     esc(out.title) +
     "</title><style>" +
     style +
@@ -258,15 +349,21 @@ function htmlFile(out: ExportDocument) {
         (m) =>
           '<article class="' +
           m.role +
+          '" data-role="' +
+          m.role +
           '"><h2>' +
+          avatar(m.role) +
+          "<span>" +
           labels[m.role] +
-          "</h2>" +
+          "</span></h2>" +
           html(m.content) +
           (footer(m) ? "<p>" + esc(footer(m)) + "</p>" : "") +
           "</article>",
       )
       .join("") +
-    "</body></html>"
+    '<script type="text/javascript">' +
+    script +
+    "</script></body></html>"
   );
 }
 function markdown(out: ExportDocument) {

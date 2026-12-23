@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import { markdown, htmlFile } from "../src/exporters/document";
 import { collect } from "../src/adapters/dom";
 import { rawFor, cleanBoxes } from "../src/parser/components";
@@ -91,4 +92,121 @@ it("renders DOM KaTeX annotation to MathML in HTML", () => {
   document.body.innerHTML =
     '<main><div data-message-author-role="assistant" data-message-id="a"><span class="katex"><annotation encoding="application/x-tex">x^2</annotation></span></div></main>';
   expect(htmlFile({ title: "t", meta: "m", ms: collect() })).toContain("<math");
+});
+describe("exported static page", () => {
+  it("renders a distinct role avatar for every message", () => {
+    const ms: Message[] = [
+      { ...msg("Question"), id: "u", role: "user" },
+      { ...msg("Answer"), id: "a", role: "assistant" },
+    ];
+    const doc = new JSDOM(htmlFile({ title: "t", meta: "m", ms })).window
+      .document;
+    const articles = [...doc.querySelectorAll("article")];
+    expect(articles).toHaveLength(2);
+    articles.forEach((article, i) => {
+      const role = i === 0 ? "user" : "assistant";
+      expect(article.getAttribute("class")).toBe(role);
+      expect(article.getAttribute("data-role")).toBe(role);
+      const avatar = article.querySelector(".avatar");
+      expect(avatar).not.toBeNull();
+      expect(avatar!.getAttribute("data-role")).toBe(role);
+      expect(avatar!.classList.contains("avatar-" + role)).toBe(true);
+      expect(avatar!.querySelector("svg")).not.toBeNull();
+    });
+    expect(articles[0].querySelector(".avatar svg")!.innerHTML).not.toBe(
+      articles[1].querySelector(".avatar svg")!.innerHTML,
+    );
+    expect(doc.querySelectorAll("img")).toHaveLength(0);
+  });
+  it("adds a copy button to fenced, indented, and DOM code blocks", () => {
+    const raw = "before\n\n```js\nconst x = '<tag>';\n```\n\n    indented()\n";
+    const doc = new JSDOM(htmlFile(out(raw))).window.document;
+    const blocks = [...doc.querySelectorAll(".code-block")];
+    expect(blocks).toHaveLength(2);
+    for (const block of blocks) {
+      const button = block.querySelector("button.copy-code");
+      expect(button).not.toBeNull();
+      expect(button!.textContent).toBe("复制代码");
+      const code = block.querySelector("pre code");
+      expect(code).not.toBeNull();
+      expect(code!.textContent).not.toContain("复制代码");
+    }
+    expect(blocks[0].querySelector("pre code")!.textContent).toBe(
+      "const x = '<tag>';\n",
+    );
+    expect(blocks[0].querySelector("pre code")!.className).toBe("language-js");
+    expect(blocks[1].querySelector("pre code")!.textContent).toBe(
+      "indented()\n",
+    );
+
+    document.body.innerHTML =
+      '<main><div data-message-author-role="assistant" data-message-id="a"><pre><code class="language-py">print("hi")\n</code></pre></div></main>';
+    const domDoc = new JSDOM(htmlFile({ title: "t", meta: "m", ms: collect() }))
+      .window.document;
+    const domBlock = domDoc.querySelector(".code-block");
+    expect(domBlock).not.toBeNull();
+    expect(domBlock!.querySelector("button.copy-code")).not.toBeNull();
+    expect(domBlock!.querySelector("pre code")!.textContent).toBe(
+      'print("hi")\n',
+    );
+    expect(domBlock!.querySelector("pre code")!.className).toBe("language-py");
+  });
+  it("copies only the original code from the standalone page", async () => {
+    const source = "const a = '<tag>';\nline2();\n";
+    const dom = new JSDOM(htmlFile(out("```js\n" + source + "```")), {
+      runScripts: "dangerously",
+      url: "https://example.test/",
+    });
+    const w = dom.window as unknown as Window & {
+      document: Document;
+    };
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(w.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const button = w.document.querySelector<HTMLButtonElement>(".copy-code")!;
+    expect(w.document.documentElement.classList.contains("js")).toBe(true);
+    button.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith(source);
+    expect(button.textContent).toBe("已复制");
+    w.close();
+  });
+  it("falls back to a local copy command without the Clipboard API", async () => {
+    const source = "fallback();\n";
+    const dom = new JSDOM(htmlFile(out("```\n" + source + "```")), {
+      runScripts: "dangerously",
+      url: "https://example.test/",
+    });
+    const w = dom.window as unknown as Window & {
+      document: Document;
+    };
+    Object.defineProperty(w.navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    let copied = "";
+    w.document.execCommand = vi.fn(() => true);
+    Object.defineProperty(
+      Object.getPrototypeOf(w.document.createElement("textarea")),
+      "select",
+      {
+        value: function (this: HTMLTextAreaElement) {
+          copied = this.value;
+        },
+        configurable: true,
+      },
+    );
+    const button = w.document.querySelector<HTMLButtonElement>(".copy-code")!;
+    button.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(w.document.execCommand).toHaveBeenCalledWith("copy");
+    expect(copied).toBe(source);
+    expect(button.textContent).toBe("已复制");
+    w.close();
+  });
 });
