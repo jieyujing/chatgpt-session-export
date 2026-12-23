@@ -951,8 +951,28 @@
       (m) => "## " + labels[m.role] + "\n\n" + md(m.content).trim() + (footer(m) ? "\n\n" + md({ text: footer(m) }) : "")
     ).join("\n\n") + "\n";
   }
-  const enc = new TextEncoder(), doc$1 = document;
-  async function pngFiles(out, check, signal, progress = () => {
+  new TextEncoder();
+  const doc$1 = document;
+  const pngWidth = 900, pngScale = 2, pngMaxHeight = 3e4, pngPadding = 48, pngMinScale = 0.1, pngSliceHeight = 2e3;
+  function longImageLayout(total, intervals) {
+    if (!Number.isFinite(total) || total <= 0) throw Error("无法计算图片高度。");
+    const parts = planPages(
+      total,
+      intervals,
+      pngSliceHeight,
+      Number.POSITIVE_INFINITY
+    );
+    const scale = Math.min(pngScale, (pngMaxHeight - pngPadding * 2) / total);
+    if (scale < pngMinScale)
+      throw Error("会话内容过长，无法生成单张 PNG 长图，请改用 HTML 或 PDF。");
+    const heights = parts.map(([a, b]) => Math.floor((b - a) * scale));
+    const width = Math.floor(pngWidth * scale);
+    const height = pngPadding * 2 + heights.reduce((a, b) => a + b, 0);
+    if (width < 1 || heights.some((h) => h < 1) || height > pngMaxHeight)
+      throw Error("图片尺寸异常。");
+    return { parts, heights, scale, width, height };
+  }
+  async function pngFile(out, check, signal, progress = () => {
   }) {
     if (typeof html2canvas !== "function") throw Error("图片渲染依赖不可用");
     const f = document.createElement("iframe");
@@ -964,6 +984,7 @@
     });
     f.srcdoc = htmlFile(out);
     document.body.appendChild(f);
+    let target;
     try {
       await withTimeout((s) => abortable(ready, s), signal);
       const d = f.contentDocument;
@@ -984,19 +1005,30 @@
         range.selectNodeContents(n);
         for (const r of range.getClientRects()) add(r);
       }
-      for (const m of d.querySelectorAll("math")) add(m.getBoundingClientRect());
+      for (const m of d.querySelectorAll("math, svg, hr"))
+        add(m.getBoundingClientRect());
       const total = Math.ceil(
-        Math.max(
-          d.body.getBoundingClientRect().bottom + 36,
-          d.body.scrollHeight
-        )
-      ), parts = planPages(total, intervals);
+        Math.max(d.body.getBoundingClientRect().bottom + 36, d.body.scrollHeight)
+      );
+      const { parts, heights, scale, width, height } = longImageLayout(
+        total,
+        intervals
+      );
       d.documentElement.style.overflow = "hidden";
-      const results = [];
-      for (const [a, b] of parts) {
+      const c = document.createElement("canvas");
+      c.width = width;
+      c.height = height;
+      target = c;
+      const ctx = c.getContext("2d");
+      if (!ctx) throw Error("无法创建图片画布");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, width, height);
+      let y = pngPadding;
+      for (let i = 0; i < parts.length; i++) {
+        const [a, b] = parts[i];
         check();
         throwIfAborted(signal);
-        progress(results.length + 1, parts.length);
+        progress(i + 1, parts.length);
         const h = b - a;
         f.style.height = h + "px";
         d.documentElement.style.height = h + "px";
@@ -1006,113 +1038,53 @@
           backgroundColor: "#fff",
           x: 0,
           y: 0,
-          width: 900,
+          width: pngWidth,
           height: h,
-          windowWidth: 900,
+          windowWidth: pngWidth,
           windowHeight: h,
           scrollX: 0,
           scrollY: 0,
-          scale: 2,
+          scale,
           logging: false
         });
         throwIfAborted(signal);
-        if (page.width !== 1800 || page.height !== h * 2)
-          throw Error("图片画布尺寸异常");
+        if (page.width !== width || page.height !== heights[i])
+          throw Error("图片画布尺寸异常。");
         if (intervals.some(([t, z]) => t < b && z > a)) {
           const pctx = page.getContext("2d");
           if (!pctx) throw Error("无法读取图片画布");
           const p = pctx.getImageData(0, 0, page.width, page.height).data;
           let ink = false;
-          for (let i = 0; i < p.length; i += 4)
-            if (p[i] < 245 || p[i + 1] < 245 || p[i + 2] < 245) {
+          for (let i2 = 0; i2 < p.length; i2 += 4)
+            if (p[i2] < 245 || p[i2 + 1] < 245 || p[i2 + 2] < 245) {
               ink = true;
               break;
             }
-          if (!ink) throw Error("图片页面为空，已取消导出；请改用 HTML 或 PDF");
+          if (!ink) throw Error("图片内容为空，已取消导出；请改用 HTML 或 PDF。");
         }
-        const c = document.createElement("canvas");
-        c.width = page.width;
-        c.height = page.height + 96;
-        const ctx = c.getContext("2d");
-        if (!ctx) throw Error("无法创建图片画布");
-        ctx.fillStyle = "#fff";
-        ctx.fillRect(0, 0, c.width, c.height);
-        ctx.drawImage(page, 0, 48);
-        const blob = await new Promise(
-          (ok, no) => c.toBlob((x) => x ? ok(x) : no(Error("生成 PNG 失败")), "image/png")
-        );
-        throwIfAborted(signal);
-        results.push(blob);
-        page.width = page.height = c.width = c.height = 0;
-        if (results.reduce((n2, x) => n2 + x.size, 0) > 256 * 1024 * 1024)
-          throw Error("PNG 输出超过 256 MiB，请分段选择。");
+        ctx.drawImage(page, 0, y);
+        y += page.height;
+        page.width = page.height = 0;
       }
+      if (y + pngPadding !== height) throw Error("图片拼接高度异常。");
       check();
-      return results;
+      throwIfAborted(signal);
+      const blob = await new Promise(
+        (ok, no) => c.toBlob((x) => x ? ok(x) : no(Error("生成 PNG 失败")), "image/png")
+      );
+      throwIfAborted(signal);
+      if (blob.size > 256 * 1024 * 1024)
+        throw Error("PNG 输出超过 256 MiB，请改用 HTML 或 PDF。");
+      return blob;
     } finally {
+      if (target) target.width = target.height = 0;
       f.remove();
     }
   }
-  const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
+  Uint32Array.from({ length: 256 }, (_, i) => {
     for (let j = 0; j < 8; j++) i = i & 1 ? 3988292384 ^ i >>> 1 : i >>> 1;
     return i;
   });
-  function crc(a) {
-    let c = 4294967295;
-    for (const b of a) c = crcTable[(c ^ b) & 255] ^ c >>> 8;
-    return (c ^ 4294967295) >>> 0;
-  }
-  async function zipFiles(files, check) {
-    if (files.length > 65535) throw Error("页数超出 ZIP 格式范围，请缩小选择。");
-    let offset = 0;
-    const data = [], dir = [];
-    const bytes = (n) => {
-      const a = new Uint8Array(n);
-      return [a, new DataView(a.buffer)];
-    };
-    for (let i = 0; i < files.length; i++) {
-      check();
-      const name = enc.encode(
-        "page-" + String(i + 1).padStart(
-          Math.max(3, String(files.length).length),
-          "0"
-        ) + ".png"
-      ), blob = files[i], s = blob.size, sum = crc(new Uint8Array(await blob.arrayBuffer()));
-      if (offset + s + 30 + name.length >= 4294967295)
-        throw Error("ZIP 超过 4 GB，请缩小选择。");
-      const [l, h] = bytes(30);
-      h.setUint32(0, 67324752, true);
-      h.setUint16(4, 20, true);
-      h.setUint32(14, sum, true);
-      h.setUint32(18, s, true);
-      h.setUint32(22, s, true);
-      h.setUint16(26, name.length, true);
-      const [c, d] = bytes(46);
-      d.setUint32(0, 33639248, true);
-      d.setUint16(4, 20, true);
-      d.setUint16(6, 20, true);
-      d.setUint32(16, sum, true);
-      d.setUint32(20, s, true);
-      d.setUint32(24, s, true);
-      d.setUint16(28, name.length, true);
-      d.setUint32(42, offset, true);
-      data.push(l, name, blob);
-      dir.push(c, name);
-      offset += 30 + name.length + s;
-    }
-    const [last, e] = bytes(22);
-    e.setUint32(0, 101010256, true);
-    e.setUint16(8, files.length, true);
-    e.setUint16(10, files.length, true);
-    e.setUint32(
-      12,
-      dir.reduce((a, b) => a + b.length, 0),
-      true
-    );
-    e.setUint32(16, offset, true);
-    check();
-    return new Blob([...data, ...dir, last], { type: "application/zip" });
-  }
   function download(blob, name) {
     const url = URL.createObjectURL(blob), a = doc$1.createElement("a");
     a.href = url;
@@ -1529,14 +1501,9 @@
           else if (f === "HTML")
             file = new Blob([htmlFile(out)], { type: "text/html;charset=utf-8" });
           else {
-            const imgs = await pngFiles(out, check, signal, (i, n) => {
-              feedback.textContent = "正在生成 PNG " + i + "/" + n + " 页…";
+            file = await pngFile(out, check, signal, (i, n) => {
+              feedback.textContent = "正在生成 PNG 长图 " + i + "/" + n + " 段…";
             });
-            if (imgs.length === 1) file = imgs[0];
-            else {
-              file = await zipFiles(imgs, check);
-              ext = "zip";
-            }
           }
           check();
           download(file, name + "." + ext);

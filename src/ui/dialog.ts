@@ -7,7 +7,7 @@ import {
 } from "../domain/exportScope";
 import { collect, streaming, pagemeta, route, state } from "../adapters/dom";
 import { htmlFile, markdown, plain, labels } from "../exporters/document";
-import { pngFiles, zipFiles, download, print } from "../exporters/files";
+import { pngFile, download, print } from "../exporters/files";
 import { capture, type Captured } from "../adapters/api";
 import { assertVisibleSubset } from "../domain/model";
 import { prepareHistory, verifyBranch } from "../domain/history";
@@ -425,14 +425,9 @@ function open() {
         else if (f === "HTML")
           file = new Blob([htmlFile(out)], { type: "text/html;charset=utf-8" });
         else {
-          const imgs = await pngFiles(out, check, signal, (i, n) => {
-            feedback.textContent = "正在生成 PNG " + i + "/" + n + " 页…";
+          file = await pngFile(out, check, signal, (i, n) => {
+            feedback.textContent = "正在生成 PNG 长图 " + i + "/" + n + " 段…";
           });
-          if (imgs.length === 1) file = imgs[0];
-          else {
-            file = await zipFiles(imgs, check);
-            ext = "zip";
-          }
         }
         check();
         download(file, name + "." + ext);
