@@ -346,3 +346,13 @@ it("closes on route change and Escape without resetting the host's pre-existing 
   mount();
   expect(shadow.querySelector(".pane")).toBeNull();
 });
+
+it("hides the conversation timeline while the export dialog is open and restores it on close", () => {
+  const timeline = query<HTMLDivElement>(".timeline-bar");
+  expect(shadow.querySelectorAll(".timeline-dot")).toHaveLength(1);
+  expect(timeline.hidden).toBe(true);
+  query<HTMLButtonElement>('[aria-label="关闭导出窗口"]').click();
+  expect(timeline.hidden).toBe(false);
+  click("导出会话");
+  expect(timeline.hidden).toBe(true);
+});

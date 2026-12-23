@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.4.2
+// @version      0.5.0
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -2239,7 +2239,7 @@
       prepare: ready ? prepare : null
     };
   }
-  const doc$2 = document, scope = "[data-message-author-role]", route = () => /^\/(?:g\/[^/]+\/)?c\/[a-z0-9-]+\/?$/i.test(location.pathname);
+  const doc$3 = document, scope = "[data-message-author-role]", route = () => /^\/(?:g\/[^/]+\/)?c\/[a-z0-9-]+\/?$/i.test(location.pathname);
   const state = () => location.origin + location.pathname;
   const keep = new Set(
     "p div span h1 h2 h3 h4 h5 h6 blockquote pre code ul ol li table thead tbody tfoot tr th td strong em del s kbd sub sup br hr a".split(
@@ -2316,7 +2316,7 @@
     return { k, c: kids(), ...href ? { href } : {} };
   }
   function collect() {
-    const m = doc$2.querySelector("main");
+    const m = doc$3.querySelector("main");
     if (!m) return [];
     const old = [...m.querySelectorAll(scope)].filter(
       (n) => ["assistant", "user"].includes(
@@ -2352,18 +2352,46 @@
       };
     });
   }
+  function timelineTurns() {
+    const m = doc$3.querySelector("main");
+    if (!m) return [];
+    let nodes = [...m.querySelectorAll(scope)].filter(
+      (n) => n.getAttribute("data-message-author-role") === "user" && !n.parentElement?.closest(scope)
+    );
+    if (!nodes.length)
+      nodes = [...m.querySelectorAll('[data-user-message-bubble="true"]')].filter(
+        (n) => !n.parentElement?.closest(scope)
+      );
+    return nodes.map((n, index) => {
+      const idContainer = n.closest(
+        '[data-turn-id],[data-testid^="conversation-turn-"],[data-turn-key]'
+      ) || n;
+      const directId = n.getAttribute("data-message-id") || "";
+      const containerId = idContainer.getAttribute("data-message-id") || "";
+      const id = directId || containerId || idContainer.getAttribute("data-turn-id") || (idContainer.getAttribute("data-turn-key") || "snapshot-" + index) + ":user";
+      const body = n.querySelector(".whitespace-pre-wrap,[data-message-text]") || n;
+      let text = (body.textContent || "").replace(/\s+/g, " ").trim();
+      text = text.replace(/^(?:you\s+said|said|您说|你说)\s*[:：]?\s*/i, "");
+      return {
+        id,
+        stableId: Boolean(directId || containerId),
+        text,
+        element: n
+      };
+    });
+  }
   function streaming() {
-    return !!doc$2.querySelector(
+    return !!doc$3.querySelector(
       '[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]'
     );
   }
   function conversationTitle() {
-    const raw = doc$2.title.replace(/\s+/g, " ").trim();
+    const raw = doc$3.title.replace(/\s+/g, " ").trim();
     if (raw) {
       const cleaned = raw.replace(/\s*[-–—|]\s*(?:ChatGPT|OpenAI)\s*$/i, "").replace(/^(?:ChatGPT|OpenAI)\s*[-–—|]\s*/i, "").trim();
       if (cleaned && !/^(?:ChatGPT|OpenAI)$/i.test(cleaned)) return cleaned;
     }
-    const el2 = doc$2.querySelector(
+    const el2 = doc$3.querySelector(
       '[data-testid="conversation-title"], [data-testid*="conversation-title"]'
     );
     const text = el2?.textContent?.replace(/\s+/g, " ").trim() || "";
@@ -2601,7 +2629,7 @@
     ).join("\n\n") + "\n";
   }
   new TextEncoder();
-  const doc$1 = document;
+  const doc$2 = document;
   const pngWidth = 900, pngScale = 2, pngMaxHeight = 3e4, pngPadding = 48, pngMinScale = 0.1, pngSliceHeight = 2e3, pngMaxSliceHeight = 6e3;
   function planLongSlices(total, intervals) {
     if (!Number.isFinite(total) || total <= 0) throw Error("无效图片尺寸。");
@@ -2771,10 +2799,10 @@
     return i;
   });
   function download(blob, name) {
-    const url = URL.createObjectURL(blob), a = doc$1.createElement("a");
+    const url = URL.createObjectURL(blob), a = doc$2.createElement("a");
     a.href = url;
     a.download = name;
-    doc$1.body.append(a);
+    doc$2.body.append(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 12e4);
@@ -3556,6 +3584,954 @@ label.msg-row:active{background:var(--brand-soft)}
   .rail { height: auto; overflow: visible; }
 }
 `;
+  const clamp$1 = (value, low, high) => Math.min(high, Math.max(low, value));
+  function hashTimelineText(text) {
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(36);
+  }
+  function markerKeys(turns) {
+    const seen = /* @__PURE__ */ new Map();
+    return turns.map((turn) => {
+      const base = turn.stableId && turn.id ? `id:${turn.id}` : `fp:${hashTimelineText(turn.text)}`;
+      const occurrence = seen.get(base) ?? 0;
+      seen.set(base, occurrence + 1);
+      return occurrence ? `${base}:${occurrence}` : base;
+    });
+  }
+  function summarizeTimelineText(text, max = 160) {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (!clean) return "（无文字提问）";
+    return clean.length > max ? `${clean.slice(0, max).trimEnd()}…` : clean;
+  }
+  function parseStarIds(raw) {
+    if (!raw) return /* @__PURE__ */ new Set();
+    try {
+      const value = JSON.parse(raw);
+      return new Set(
+        Array.isArray(value) ? value.filter((item) => typeof item === "string") : []
+      );
+    } catch {
+      return /* @__PURE__ */ new Set();
+    }
+  }
+  const STAR_KEY_PREFIX = "local.chat-session-export.timeline-stars:";
+  function starStorageKey(conversationId2) {
+    return `${STAR_KEY_PREFIX}${conversationId2}`;
+  }
+  function conversationIdFromPath(pathname) {
+    return /\/c\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(pathname)?.[1] ?? `path:${pathname}`;
+  }
+  function fitTimelinePositions(desired, minTop, maxTop, minGap) {
+    const count = desired.length;
+    if (!count) return [];
+    if (maxTop < minTop) maxTop = minTop;
+    const gap = count > 1 ? Math.min(minGap, Math.max(0, (maxTop - minTop) / (count - 1))) : 0;
+    const out = desired.slice();
+    out[0] = clamp$1(out[0], minTop, maxTop);
+    for (let i = 1; i < count; i++) {
+      out[i] = Math.max(out[i], out[i - 1] + gap);
+    }
+    if (out[count - 1] > maxTop) {
+      out[count - 1] = maxTop;
+      for (let i = count - 2; i >= 0; i--) {
+        out[i] = Math.min(out[i], out[i + 1] - gap);
+      }
+      if (out[0] < minTop) {
+        out[0] = minTop;
+        for (let i = 1; i < count; i++) {
+          out[i] = Math.max(out[i], out[i - 1] + gap);
+        }
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      out[i] = clamp$1(out[i], minTop, maxTop);
+    }
+    return out;
+  }
+  function timelineLayout(bases, railHeight, padding, minGap) {
+    const count = bases.length;
+    const height = Math.max(1, railHeight);
+    if (!count) return { contentHeight: Math.ceil(height), positions: [] };
+    const contentHeight2 = Math.max(
+      Math.ceil(height),
+      2 * padding + Math.max(0, count - 1) * minGap
+    );
+    const usable = Math.max(1, contentHeight2 - 2 * padding);
+    const minTop = padding;
+    const maxTop = contentHeight2 - padding;
+    const desired = bases.map((base) => minTop + clamp$1(base, 0, 1) * usable);
+    return {
+      contentHeight: contentHeight2,
+      positions: fitTimelinePositions(desired, minTop, maxTop, minGap)
+    };
+  }
+  function activeTimelineMarker(tops, reference) {
+    if (!tops.length) return -1;
+    let active = 0;
+    for (let i = 0; i < tops.length; i++) {
+      if (tops[i] <= reference) active = i;
+      else break;
+    }
+    return active;
+  }
+  const timelineSheet = `
+.timeline-bar{
+  --tl-bg:rgba(251,250,246,.86);
+  --tl-border:rgba(22,37,31,.10);
+  --tl-dot:#AEBAB2;
+  --tl-dot-hover:#5F6F67;
+  --tl-active:#17604D;
+  --tl-active-ring:rgba(23,96,77,.20);
+  --tl-star:#B36B10;
+  --tl-focus:#0E6B57;
+  --tl-tip-bg:#FFFFFF;
+  --tl-tip-ink:#16251F;
+  --tl-tip-line:rgba(22,37,31,.10);
+  --tl-tip-shadow:0 12px 32px rgba(8,26,19,.18),0 2px 8px rgba(8,26,19,.10);
+  --tl-dot-size:8px;
+  --tl-hit:28px;
+  --tl-hold-ms:550ms;
+  --tl-pad-block:18px;
+  --tl-gap:26px;
+  position:fixed;
+  top:72px;
+  bottom:160px;
+  right:calc(var(--tl-right,10px) + env(safe-area-inset-right,0px));
+  width:28px;
+  z-index:2147483645;
+  border:1px solid var(--tl-border);
+  border-radius:999px;
+  background:var(--tl-bg);
+  box-shadow:0 8px 24px rgba(8,26,19,.10),0 1px 3px rgba(8,26,19,.08);
+  -webkit-backdrop-filter:blur(10px) saturate(1.1);
+  backdrop-filter:blur(10px) saturate(1.1);
+  color-scheme:light;
+  font-family:var(--font-sans);
+  font-size:12px;
+  line-height:1.5;
+  opacity:.74;
+  transition:opacity 160ms var(--ease),background-color 160ms var(--ease),border-color 160ms var(--ease);
+  -webkit-user-select:none;
+  user-select:none;
+}
+.timeline-bar:hover,.timeline-bar:focus-within{opacity:1}
+.timeline-bar.dark{
+  --tl-bg:rgba(26,36,32,.88);
+  --tl-border:rgba(255,255,255,.11);
+  --tl-dot:rgba(208,222,214,.38);
+  --tl-dot-hover:rgba(226,240,232,.84);
+  --tl-active:#6FD0B2;
+  --tl-active-ring:rgba(111,208,178,.20);
+  --tl-star:#F0B65A;
+  --tl-focus:#8BE0C6;
+  --tl-tip-bg:#1D2A25;
+  --tl-tip-ink:#ECF4F0;
+  --tl-tip-line:rgba(255,255,255,.13);
+  --tl-tip-shadow:0 14px 36px rgba(0,0,0,.38),0 2px 8px rgba(0,0,0,.24);
+  color-scheme:dark;
+  box-shadow:0 10px 28px rgba(0,0,0,.28);
+}
+.timeline-track{
+  position:absolute;
+  inset:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  scrollbar-width:none;
+  overscroll-behavior:contain;
+  border-radius:999px;
+}
+.timeline-track::-webkit-scrollbar{display:none;width:0;height:0}
+.timeline-track-content{position:relative;width:100%;min-height:100%}
+.timeline-dot{
+  position:absolute;
+  left:50%;
+  width:var(--tl-hit);
+  height:var(--tl-hit);
+  margin:0;
+  padding:0;
+  border:0;
+  border-radius:50%;
+  background:transparent;
+  transform:translate(-50%,-50%);
+  cursor:pointer;
+  touch-action:manipulation;
+  -webkit-touch-callout:none;
+  -webkit-tap-highlight-color:transparent;
+  font-size:0;
+  line-height:0;
+}
+.timeline-dot::after{
+  content:"";
+  position:absolute;
+  left:50%;
+  top:50%;
+  width:var(--tl-dot-size);
+  height:var(--tl-dot-size);
+  border-radius:50%;
+  background:var(--tl-dot);
+  transform:translate(-50%,-50%);
+  transition:transform 150ms var(--ease),background-color 150ms var(--ease),box-shadow 150ms var(--ease);
+}
+.timeline-dot:hover::after{
+  background:var(--tl-dot-hover);
+  transform:translate(-50%,-50%) scale(1.25);
+}
+.timeline-dot:focus-visible{outline:2px solid var(--tl-focus);outline-offset:-4px}
+.timeline-dot.active::after{
+  background:var(--tl-bg);
+  box-shadow:0 0 0 2px var(--tl-active),0 0 0 5px var(--tl-active-ring);
+}
+.timeline-dot.starred::after{background:var(--tl-star)}
+.timeline-dot.starred.active::after{
+  background:var(--tl-star);
+  box-shadow:0 0 0 2px var(--tl-active),0 0 0 5px var(--tl-active-ring);
+}
+.timeline-dot.holding::before{
+  content:"";
+  position:absolute;
+  left:50%;
+  top:50%;
+  width:calc(var(--tl-dot-size) + 10px);
+  height:calc(var(--tl-dot-size) + 10px);
+  border:2px solid var(--tl-active);
+  border-radius:50%;
+  transform:translate(-50%,-50%) scale(.72);
+  opacity:.15;
+  pointer-events:none;
+  animation:tl-hold var(--tl-hold-ms) linear forwards;
+}
+@keyframes tl-hold{
+  from{opacity:.15;transform:translate(-50%,-50%) scale(.72)}
+  to{opacity:.72;transform:translate(-50%,-50%) scale(1)}
+}
+.timeline-tooltip{
+  position:absolute;
+  right:calc(100% + 11px);
+  top:clamp(44px,var(--tl-tip-y,50%),calc(100% - 44px));
+  width:max-content;
+  min-width:64px;
+  max-width:min(288px,calc(100vw - 72px));
+  padding:9px 12px;
+  border:1px solid var(--tl-tip-line);
+  border-radius:12px;
+  background:var(--tl-tip-bg);
+  color:var(--tl-tip-ink);
+  box-shadow:var(--tl-tip-shadow);
+  font:500 12px/18px var(--font-sans);
+  letter-spacing:0;
+  text-align:left;
+  opacity:0;
+  visibility:hidden;
+  pointer-events:none;
+  transform:translateY(-50%) scale(.96);
+  transform-origin:right center;
+  transition:opacity 120ms var(--ease),transform 120ms var(--ease),visibility 120ms;
+  z-index:1;
+}
+.timeline-tooltip.visible{
+  opacity:1;
+  visibility:visible;
+  transform:translateY(-50%) scale(1);
+}
+.timeline-tooltip::after{
+  content:"";
+  position:absolute;
+  top:50%;
+  right:-5px;
+  width:9px;
+  height:9px;
+  border-top:1px solid var(--tl-tip-line);
+  border-right:1px solid var(--tl-tip-line);
+  background:var(--tl-tip-bg);
+  transform:translateY(-50%) rotate(45deg);
+}
+.timeline-tooltip-text{
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:3;
+  overflow:hidden;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+.timeline-sr{
+  position:absolute!important;
+  width:1px!important;
+  height:1px!important;
+  margin:-1px!important;
+  padding:0!important;
+  border:0!important;
+  overflow:hidden!important;
+  clip:rect(0 0 0 0)!important;
+  white-space:nowrap!important;
+}
+@media (max-width:700px){
+  .timeline-bar{
+    top:64px;
+    bottom:146px;
+    right:calc(var(--tl-right,6px) + env(safe-area-inset-right,0px));
+    width:26px;
+    opacity:.80;
+  }
+  .timeline-tooltip{max-width:min(264px,calc(100vw - 62px))}
+}
+@media (prefers-reduced-motion:reduce){
+  .timeline-bar,.timeline-dot::after,.timeline-tooltip{transition-duration:.01ms!important}
+  .timeline-dot.holding::before{animation:none!important;opacity:.6}
+}
+`;
+  const doc$1 = document;
+  const PADDING = 18;
+  const MIN_GAP = 26;
+  const LONG_PRESS_MS = 550;
+  const PRESS_TOLERANCE = 6;
+  const CLICK_SUPPRESS_MS = 450;
+  const TOOLTIP_ID = "local-chat-export-timeline-tip";
+  const HELP_ID = "local-chat-export-timeline-help";
+  const CLEANUP_KEY = /* @__PURE__ */ Symbol.for("local.chat-session-export.timeline.cleanup");
+  let ui = null;
+  let markers = [];
+  let markersSignature = "";
+  let conversationId = "";
+  let starred = /* @__PURE__ */ new Set();
+  let suppressed = false;
+  let activeIndex = -1;
+  let contentHeight = 0;
+  let tooltipKey = "";
+  let frameId = null;
+  let pendingFrame = null;
+  let press = null;
+  let pressTimer = null;
+  let suppressClickUntil = 0;
+  let cleanupGlobal = null;
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+  const currentCleanupSlot = () => window;
+  function requestFrame(callback) {
+    if (typeof window.requestAnimationFrame === "function")
+      return window.requestAnimationFrame(callback);
+    return window.setTimeout(callback, 16);
+  }
+  function cancelScheduledFrame() {
+    if (frameId === null) return;
+    if (typeof window.cancelAnimationFrame === "function")
+      window.cancelAnimationFrame(frameId);
+    else window.clearTimeout(frameId);
+    frameId = null;
+    pendingFrame = null;
+  }
+  function scheduleUpdate(kind) {
+    if (!ui || ui.timeline.hidden || suppressed) return;
+    if (pendingFrame === "geometry" || kind === "geometry")
+      pendingFrame = "geometry";
+    else if (!pendingFrame) pendingFrame = "scroll";
+    if (frameId !== null) return;
+    const ownUI = ui;
+    frameId = requestFrame(() => {
+      frameId = null;
+      const work = pendingFrame;
+      pendingFrame = null;
+      if (!ui || ui !== ownUI || ui.timeline.hidden || suppressed) return;
+      if (work === "geometry") updateGeometry();
+      else positionTrackToConversation();
+      updateActiveFromScroll();
+      updateTooltipPosition();
+    });
+  }
+  function closestDot(target) {
+    if (!(target instanceof Element)) return null;
+    const dot = target.closest(".timeline-dot");
+    return dot instanceof HTMLButtonElement ? dot : null;
+  }
+  function markerForKey(key) {
+    return markers.find((marker2) => marker2.key === key);
+  }
+  function normalizeEventPoint(event) {
+    const pointer = event;
+    return {
+      x: typeof pointer.clientX === "number" ? pointer.clientX : 0,
+      y: typeof pointer.clientY === "number" ? pointer.clientY : 0
+    };
+  }
+  function isHostDark() {
+    const html2 = doc$1.documentElement;
+    const body = doc$1.body;
+    if (html2.classList.contains("dark") || body?.classList.contains("dark"))
+      return true;
+    if (html2.classList.contains("light") || body?.classList.contains("light"))
+      return false;
+    const theme = html2.getAttribute("data-theme") ?? body?.getAttribute("data-theme");
+    if (theme === "dark") return true;
+    if (theme === "light") return false;
+    return typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  function refreshTheme() {
+    if (!ui) return;
+    ui.timeline.classList.toggle("dark", isHostDark());
+    const rootWidth = doc$1.documentElement.clientWidth;
+    const scrollbar = rootWidth > 0 ? Math.max(0, (window.innerWidth || 0) - rootWidth) : 0;
+    const right = scrollbar > 0 ? Math.round(clamp(scrollbar + 6, 8, 36)) : window.innerWidth <= 700 ? 6 : 10;
+    ui.timeline.style.setProperty("--tl-right", `${right}px`);
+  }
+  function readStars() {
+    if (!conversationId) return /* @__PURE__ */ new Set();
+    try {
+      return parseStarIds(
+        window.localStorage.getItem(starStorageKey(conversationId))
+      );
+    } catch {
+      return /* @__PURE__ */ new Set();
+    }
+  }
+  function writeStars() {
+    if (!conversationId) return;
+    try {
+      window.localStorage.setItem(
+        starStorageKey(conversationId),
+        JSON.stringify([...starred])
+      );
+    } catch {
+    }
+  }
+  function markerAriaLabel(marker2, index) {
+    return `${starred.has(marker2.key) ? "已收藏，" : ""}第 ${index + 1} 条提问：${marker2.summary}`;
+  }
+  function applyStarToDot(marker2, index) {
+    if (!marker2.dot) return;
+    const on = starred.has(marker2.key);
+    marker2.dot.classList.toggle("starred", on);
+    marker2.dot.setAttribute("aria-pressed", on ? "true" : "false");
+    marker2.dot.setAttribute("aria-label", markerAriaLabel(marker2, index));
+    marker2.dot.setAttribute("aria-keyshortcuts", "S");
+  }
+  function refreshStarUI() {
+    markers.forEach((marker2, index) => applyStarToDot(marker2, index));
+    if (tooltipKey) {
+      const marker2 = markerForKey(tooltipKey);
+      if (marker2 && ui)
+        ui.tooltipText.textContent = `${starred.has(marker2.key) ? "★ " : ""}${marker2.summary}`;
+    }
+  }
+  function announce(text) {
+    if (!ui) return;
+    ui.live.textContent = "";
+    window.setTimeout(() => {
+      if (ui) ui.live.textContent = text;
+    }, 30);
+  }
+  function toggleStar(key) {
+    const index = markers.findIndex((marker22) => marker22.key === key);
+    if (index < 0) return;
+    const marker2 = markers[index];
+    if (starred.has(key)) starred.delete(key);
+    else starred.add(key);
+    writeStars();
+    applyStarToDot(marker2, index);
+    if (tooltipKey === key && ui)
+      ui.tooltipText.textContent = `${starred.has(key) ? "★ " : ""}${marker2.summary}`;
+    announce(
+      `${starred.has(key) ? "已收藏" : "已取消收藏"}第 ${index + 1} 条提问`
+    );
+  }
+  function showTooltipForDot(dot) {
+    if (!ui) return;
+    const key = dot.dataset.timelineKey || "";
+    const marker2 = markerForKey(key);
+    if (!marker2) return;
+    tooltipKey = key;
+    ui.tooltipText.textContent = `${starred.has(key) ? "★ " : ""}${marker2.summary}`;
+    updateTooltipPosition();
+    ui.tooltip.classList.add("visible");
+    ui.tooltip.setAttribute("aria-hidden", "false");
+  }
+  function hideTooltip() {
+    tooltipKey = "";
+    if (!ui) return;
+    ui.tooltip.classList.remove("visible");
+    ui.tooltip.setAttribute("aria-hidden", "true");
+    ui.tooltipText.textContent = "";
+  }
+  function updateTooltipPosition() {
+    if (!ui || !tooltipKey) return;
+    const marker2 = markerForKey(tooltipKey);
+    if (!marker2) return;
+    const visibleTop = marker2.y - ui.track.scrollTop;
+    const trackHeight = ui.track.clientHeight || ui.timeline.clientHeight || 0;
+    if (trackHeight > 0 && (visibleTop < -2 || visibleTop > trackHeight + 2)) {
+      hideTooltip();
+      return;
+    }
+    ui.tooltip.style.setProperty("--tl-tip-y", `${Math.round(visibleTop)}px`);
+  }
+  function scrollMetrics(element) {
+    const parent = scrollParent(element);
+    if (parent) {
+      const rect = parent.getBoundingClientRect();
+      return {
+        top: rect.top,
+        height: rect.height,
+        scrollTop: parent.scrollTop,
+        scrollHeight: parent.scrollHeight
+      };
+    }
+    const scrolling = doc$1.scrollingElement || doc$1.documentElement;
+    return {
+      top: 0,
+      height: window.innerHeight || doc$1.documentElement.getBoundingClientRect().height || 768,
+      scrollTop: window.scrollY || scrolling.scrollTop || doc$1.documentElement.scrollTop || doc$1.body?.scrollTop || 0,
+      scrollHeight: scrolling.scrollHeight || doc$1.documentElement.scrollHeight || doc$1.body?.scrollHeight || 0
+    };
+  }
+  function scrollParent(element) {
+    let parent = element.parentElement;
+    while (parent && parent !== doc$1.documentElement) {
+      const style2 = window.getComputedStyle(parent);
+      if (/(auto|scroll|overlay)/i.test(style2.overflowY) && parent.scrollHeight > parent.clientHeight + 1) {
+        return parent;
+      }
+      parent = parent.parentElement;
+    }
+    return null;
+  }
+  function positionTrackToConversation() {
+    if (!ui || !markers.length) return;
+    const trackHeight = ui.track.clientHeight || ui.timeline.clientHeight || 0;
+    const maxScroll = Math.max(0, contentHeight - trackHeight);
+    if (!maxScroll) {
+      if (ui.track.scrollTop !== 0) ui.track.scrollTop = 0;
+      return;
+    }
+    const metrics = scrollMetrics(markers[0].element);
+    const conversationMaxScroll = Math.max(
+      0,
+      metrics.scrollHeight - metrics.height
+    );
+    const ratio = conversationMaxScroll ? clamp(metrics.scrollTop / conversationMaxScroll, 0, 1) : 0;
+    const target = Math.round(ratio * maxScroll);
+    if (Math.abs(ui.track.scrollTop - target) > 1) ui.track.scrollTop = target;
+  }
+  function setActiveIndex(index) {
+    if (index === activeIndex) return;
+    activeIndex = index;
+    markers.forEach((marker2, i) => {
+      if (!marker2.dot) return;
+      const active = i === activeIndex;
+      marker2.dot.classList.toggle("active", active);
+      if (active) marker2.dot.setAttribute("aria-current", "true");
+      else marker2.dot.removeAttribute("aria-current");
+    });
+  }
+  function updateActiveFromScroll() {
+    if (!markers.length) return;
+    const metrics = scrollMetrics(markers[0].element);
+    const scrollable = metrics.scrollHeight > metrics.height + 2;
+    if (scrollable && metrics.scrollTop <= 1) {
+      setActiveIndex(0);
+      return;
+    }
+    if (scrollable && metrics.scrollTop + metrics.height >= metrics.scrollHeight - 2) {
+      setActiveIndex(markers.length - 1);
+      return;
+    }
+    const reference = metrics.top + metrics.height * 0.55;
+    const tops = markers.map(
+      (marker2) => marker2.element.getBoundingClientRect().top
+    );
+    setActiveIndex(activeTimelineMarker(tops, reference));
+  }
+  function updateGeometry() {
+    if (!ui || !markers.length) return;
+    const railHeight = ui.timeline.clientHeight || ui.track.clientHeight || Math.max(160, (window.innerHeight || 768) - 232);
+    const rects = markers.map((marker2) => marker2.element.getBoundingClientRect());
+    const count = markers.length;
+    const firstTop = rects[0]?.top ?? 0;
+    const lastTop = rects[count - 1]?.top ?? 0;
+    const span = lastTop - firstTop;
+    const bases = markers.map((_, index) => {
+      if (count === 1) return 0.5;
+      if (!(span > 0)) return index / (count - 1);
+      return clamp((rects[index].top - firstTop) / span, 0, 1);
+    });
+    const layout = timelineLayout(bases, railHeight, PADDING, MIN_GAP);
+    contentHeight = layout.contentHeight;
+    ui.content.style.height = `${contentHeight}px`;
+    markers.forEach((marker2, index) => {
+      marker2.y = layout.positions[index];
+      if (marker2.dot)
+        marker2.dot.style.top = `${Math.round(marker2.y * 100) / 100}px`;
+    });
+    positionTrackToConversation();
+    updateTooltipPosition();
+  }
+  function buildDots() {
+    if (!ui) return;
+    ui.content.replaceChildren();
+    const fragment = doc$1.createDocumentFragment();
+    markers.forEach((marker2, index) => {
+      const dot = doc$1.createElement("button");
+      dot.type = "button";
+      dot.className = "timeline-dot";
+      dot.dataset.timelineKey = marker2.key;
+      dot.setAttribute("aria-describedby", `${TOOLTIP_ID} ${HELP_ID}`);
+      applyStarToDot({ ...marker2, dot }, index);
+      marker2.dot = dot;
+      fragment.append(dot);
+    });
+    ui.content.append(fragment);
+    activeIndex = -1;
+  }
+  function clearMarkers() {
+    markers = [];
+    markersSignature = "";
+    conversationId = "";
+    activeIndex = -1;
+    contentHeight = 0;
+    hideTooltip();
+    if (ui) {
+      ui.content.replaceChildren();
+      ui.content.style.height = "";
+    }
+  }
+  function applyVisibility() {
+    if (!ui) return false;
+    const wasHidden = ui.timeline.hidden;
+    const show = !suppressed && route() && markers.length > 0;
+    ui.timeline.hidden = !show;
+    if (!show) hideTooltip();
+    return wasHidden && show;
+  }
+  function scrollToMarker(element) {
+    const reduce = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({
+        behavior: reduce ? "auto" : "smooth",
+        block: "center",
+        inline: "nearest"
+      });
+    }
+  }
+  function cancelPress() {
+    if (pressTimer !== null) {
+      window.clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+    if (press) {
+      press.dot.classList.remove("holding");
+      press = null;
+    }
+  }
+  function onPointerDown(event) {
+    const pointer = event;
+    const dot = closestDot(event.target);
+    if (!dot || !ui) return;
+    if (dot.closest(".timeline-track") === null) return;
+    if (typeof pointer.button === "number" && pointer.button !== 0) return;
+    const key = dot.dataset.timelineKey || "";
+    if (!markerForKey(key)) return;
+    cancelPress();
+    const point = normalizeEventPoint(event);
+    press = { dot, key, ...point };
+    dot.classList.add("holding");
+    pressTimer = window.setTimeout(() => {
+      pressTimer = null;
+      if (!press || press.dot !== dot) return;
+      const own2 = press;
+      press = null;
+      dot.classList.remove("holding");
+      suppressClickUntil = Date.now() + CLICK_SUPPRESS_MS;
+      toggleStar(own2.key);
+    }, LONG_PRESS_MS);
+  }
+  function onPointerMove(event) {
+    if (!press) return;
+    const point = normalizeEventPoint(event);
+    const dx = point.x - press.x;
+    const dy = point.y - press.y;
+    if (dx * dx + dy * dy > PRESS_TOLERANCE * PRESS_TOLERANCE) cancelPress();
+  }
+  function bindTimelineEvents(timeline, track) {
+    const onClick = (event) => {
+      const dot = closestDot(event.target);
+      if (!dot) return;
+      if (Date.now() < suppressClickUntil) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const marker2 = markerForKey(dot.dataset.timelineKey || "");
+      if (marker2) scrollToMarker(marker2.element);
+    };
+    const onKeyDown = (event) => {
+      const keyEvent = event;
+      const dot = closestDot(event.target);
+      if (!dot) return;
+      const marker2 = markerForKey(dot.dataset.timelineKey || "");
+      if (!marker2) return;
+      const key = keyEvent.key || "";
+      if (key.toLowerCase() === "s" && !keyEvent.ctrlKey && !keyEvent.metaKey && !keyEvent.altKey) {
+        keyEvent.preventDefault();
+        toggleStar(marker2.key);
+        return;
+      }
+      let nextIndex = null;
+      const current = markers.indexOf(marker2);
+      if (key === "ArrowDown")
+        nextIndex = Math.min(markers.length - 1, current + 1);
+      else if (key === "ArrowUp") nextIndex = Math.max(0, current - 1);
+      else if (key === "Home") nextIndex = 0;
+      else if (key === "End") nextIndex = markers.length - 1;
+      if (nextIndex === null) return;
+      keyEvent.preventDefault();
+      const next = markers[nextIndex];
+      next.dot?.focus({ preventScroll: true });
+      scrollToMarker(next.element);
+    };
+    const onContextMenu = (event) => {
+      if (closestDot(event.target)) event.preventDefault();
+    };
+    const onMouseOver = (event) => {
+      const dot = closestDot(event.target);
+      if (dot) showTooltipForDot(dot);
+    };
+    const onMouseOut = (event) => {
+      const dot = closestDot(event.target);
+      const to = closestDot(event.relatedTarget);
+      if (dot && dot !== to) hideTooltip();
+    };
+    const onFocusIn = (event) => {
+      const dot = closestDot(event.target);
+      if (dot) showTooltipForDot(dot);
+    };
+    const onFocusOut = (event) => {
+      const dot = closestDot(event.target);
+      if (dot) hideTooltip();
+    };
+    const onTrackScroll = () => {
+      if (!ui) return;
+      updateTooltipPosition();
+    };
+    timeline.addEventListener("click", onClick);
+    timeline.addEventListener("keydown", onKeyDown);
+    timeline.addEventListener("pointerdown", onPointerDown);
+    timeline.addEventListener("contextmenu", onContextMenu);
+    timeline.addEventListener("mouseover", onMouseOver);
+    timeline.addEventListener("mouseout", onMouseOut);
+    timeline.addEventListener("focusin", onFocusIn);
+    timeline.addEventListener("focusout", onFocusOut);
+    track.addEventListener("scroll", onTrackScroll, { passive: true });
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerup", cancelPress, { passive: true });
+    window.addEventListener("pointercancel", cancelPress, { passive: true });
+    const onScroll = (event) => {
+      if (!ui) return;
+      if (event.target === ui.track) {
+        updateTooltipPosition();
+        return;
+      }
+      scheduleUpdate("scroll");
+    };
+    const onResize = () => scheduleUpdate("geometry");
+    const onStorage = (event) => {
+      if (!ui || !conversationId) return;
+      if (event.key === starStorageKey(conversationId)) {
+        starred = parseStarIds(event.newValue);
+        refreshStarUI();
+      } else if (event.key === null) {
+        starred = readStars();
+        refreshStarUI();
+      }
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
+    window.addEventListener("storage", onStorage);
+    window.visualViewport?.addEventListener("resize", onResize);
+    let resizeObserver = null;
+    if (typeof ResizeObserver === "function") {
+      try {
+        resizeObserver = new ResizeObserver(() => scheduleUpdate("geometry"));
+        resizeObserver.observe(timeline);
+      } catch {
+        resizeObserver = null;
+      }
+    }
+    let themeObserver = null;
+    if (typeof MutationObserver === "function") {
+      themeObserver = new MutationObserver(() => refreshTheme());
+      themeObserver.observe(doc$1.documentElement, {
+        attributes: true,
+        attributeFilter: ["class", "data-theme", "style"]
+      });
+      if (doc$1.body)
+        themeObserver.observe(doc$1.body, {
+          attributes: true,
+          attributeFilter: ["class", "data-theme", "style"]
+        });
+    }
+    const colorScheme = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+    const onColorScheme = () => refreshTheme();
+    colorScheme?.addEventListener?.("change", onColorScheme);
+    return () => {
+      cancelPress();
+      cancelScheduledFrame();
+      timeline.removeEventListener("click", onClick);
+      timeline.removeEventListener("keydown", onKeyDown);
+      timeline.removeEventListener("pointerdown", onPointerDown);
+      timeline.removeEventListener("contextmenu", onContextMenu);
+      timeline.removeEventListener("mouseover", onMouseOver);
+      timeline.removeEventListener("mouseout", onMouseOut);
+      timeline.removeEventListener("focusin", onFocusIn);
+      timeline.removeEventListener("focusout", onFocusOut);
+      track.removeEventListener("scroll", onTrackScroll);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", cancelPress);
+      window.removeEventListener("pointercancel", cancelPress);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("storage", onStorage);
+      window.visualViewport?.removeEventListener("resize", onResize);
+      resizeObserver?.disconnect();
+      themeObserver?.disconnect();
+      colorScheme?.removeEventListener?.("change", onColorScheme);
+    };
+  }
+  function cleanupPreviousTimeline() {
+    const slot = currentCleanupSlot();
+    const previous = slot[CLEANUP_KEY];
+    if (typeof previous === "function") {
+      try {
+        previous();
+      } catch {
+      }
+    }
+    slot[CLEANUP_KEY] = void 0;
+  }
+  function teardownTimeline() {
+    cleanupGlobal?.();
+    cleanupGlobal = null;
+    currentCleanupSlot()[CLEANUP_KEY] = void 0;
+    ui?.timeline.remove();
+    ui = null;
+    markers = [];
+    markersSignature = "";
+    conversationId = "";
+    starred = /* @__PURE__ */ new Set();
+    activeIndex = -1;
+    contentHeight = 0;
+    hideTooltip();
+    cancelPress();
+    cancelScheduledFrame();
+  }
+  function mountTimeline(root2) {
+    if (ui && ui.root === root2) return;
+    if (ui) teardownTimeline();
+    cleanupPreviousTimeline();
+    const style2 = doc$1.createElement("style");
+    style2.dataset.localChatTimeline = "";
+    style2.textContent = timelineSheet;
+    root2.append(style2);
+    const timeline = doc$1.createElement("div");
+    timeline.className = "timeline-bar";
+    timeline.dataset.localChatTimeline = "bar";
+    timeline.setAttribute("role", "navigation");
+    timeline.setAttribute("aria-label", "对话时间轴");
+    timeline.hidden = true;
+    const track = doc$1.createElement("div");
+    track.className = "timeline-track";
+    const content = doc$1.createElement("div");
+    content.className = "timeline-track-content";
+    track.append(content);
+    const tooltip = doc$1.createElement("div");
+    tooltip.className = "timeline-tooltip";
+    tooltip.id = TOOLTIP_ID;
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.setAttribute("aria-hidden", "true");
+    const tooltipText = doc$1.createElement("div");
+    tooltipText.className = "timeline-tooltip-text";
+    tooltip.append(tooltipText);
+    const help = doc$1.createElement("div");
+    help.className = "timeline-sr";
+    help.id = HELP_ID;
+    help.textContent = "点击圆点跳转到对应的提问。长按圆点或按 S 键收藏，按方向键切换提问，Home 和 End 跳到首尾。";
+    timeline.setAttribute("aria-describedby", HELP_ID);
+    const live = doc$1.createElement("div");
+    live.className = "timeline-sr";
+    live.setAttribute("aria-live", "polite");
+    live.setAttribute("aria-atomic", "true");
+    timeline.append(track, tooltip, help, live);
+    root2.append(timeline);
+    ui = { root: root2, timeline, track, content, tooltip, tooltipText, live };
+    cleanupGlobal = bindTimelineEvents(timeline, track);
+    currentCleanupSlot()[CLEANUP_KEY] = cleanupGlobal;
+    syncTimeline();
+  }
+  function setTimelineSuppressed(value) {
+    if (suppressed === value) return;
+    suppressed = value;
+    if (!ui) return;
+    if (value) {
+      cancelPress();
+      cancelScheduledFrame();
+      applyVisibility();
+    } else {
+      syncTimeline();
+    }
+  }
+  function syncTimeline() {
+    if (!ui || !ui.timeline.isConnected) return;
+    if (suppressed) return;
+    if (!route()) {
+      if (markers.length || markersSignature) clearMarkers();
+      applyVisibility();
+      return;
+    }
+    const turns = timelineTurns();
+    if (!turns.length) {
+      if (markers.length || markersSignature) clearMarkers();
+      applyVisibility();
+      return;
+    }
+    const keys = markerKeys(turns);
+    const nextConversationId = conversationIdFromPath(location.pathname);
+    const nextSignature = nextConversationId + "" + turns.map((turn, i) => `${keys[i]}${turn.text}`).join("");
+    if (nextSignature !== markersSignature) {
+      markersSignature = nextSignature;
+      conversationId = nextConversationId;
+      starred = readStars();
+      markers = turns.map((turn, index) => ({
+        key: keys[index],
+        text: turn.text,
+        summary: summarizeTimelineText(turn.text),
+        element: turn.element,
+        y: 0
+      }));
+      buildDots();
+      refreshTheme();
+      applyVisibility();
+      updateGeometry();
+      updateActiveFromScroll();
+      return;
+    }
+    let elementsChanged = false;
+    markers.forEach((marker2, index) => {
+      const turn = turns[index];
+      if (turn && marker2.element !== turn.element) {
+        marker2.element = turn.element;
+        elementsChanged = true;
+      }
+    });
+    refreshTheme();
+    const becameVisible = applyVisibility();
+    if (becameVisible) {
+      updateGeometry();
+      updateActiveFromScroll();
+    } else if (elementsChanged) {
+      updateGeometry();
+      updateActiveFromScroll();
+    }
+  }
   const el = (tag, text = "", className = "") => {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -3793,11 +4769,14 @@ label.msg-row:active{background:var(--brand-soft)}
       ctl.setAttribute("aria-haspopup", "dialog");
       ctl.setAttribute("aria-controls", "export-dialog");
       root.append(ctl);
+      mountTimeline(root);
       doc.body.append(host);
     }
+    if (root) mountTimeline(root);
     if (closeActive && activeUrl !== state()) closeActive();
     else refreshActive?.();
     if (ctl) ctl.hidden = !route();
+    syncTimeline();
   }
   function open() {
     if (!route() || closeActive || !root) return;
@@ -3839,7 +4818,7 @@ label.msg-row:active{background:var(--brand-soft)}
         if (mode === "answers") selected = answerSelection(ms, selected);
         resetResult();
         render(true);
-        announce(
+        announce2(
           `已切换为${v.modes.get(next)?.parentElement?.textContent || ""}，已选 ${currentScope().questions} 个问题、${currentScope().answers} 个回答。`
         );
       },
@@ -3848,13 +4827,14 @@ label.msg-row:active{background:var(--brand-soft)}
         format = next;
         resetResult();
         render();
-        announce(`已选择 ${formatLabel(next)} 格式。`);
+        announce2(`已选择 ${formatLabel(next)} 格式。`);
       }
     );
     shadow.append(v.back);
     activeUrl = url;
     closeActive = close;
     refreshActive = refreshPage;
+    setTimelineSuppressed(true);
     const focusKey = (key) => {
       const node = [
         ...v.pane.querySelectorAll("[data-focus-key]")
@@ -3863,7 +4843,7 @@ label.msg-row:active{background:var(--brand-soft)}
       );
       node?.focus({ preventScroll: true });
     };
-    function announce(text) {
+    function announce2(text) {
       clearTimeout(announceTimer);
       v.live.textContent = "";
       announceTimer = setTimeout(() => {
@@ -3934,6 +4914,7 @@ label.msg-row:active{background:var(--brand-soft)}
         doc.body.style.overflow = priorOverflow;
       v.back.remove();
       closeActive = refreshActive = null;
+      setTimelineSuppressed(false);
       if (prior?.isConnected) prior.focus();
       else ctl?.focus();
     }
@@ -4203,7 +5184,7 @@ label.msg-row:active{background:var(--brand-soft)}
     }
     function announceCounts() {
       const scope2 = currentScope();
-      announce(
+      announce2(
         `已选 ${scope2.questions} 个问题、${scope2.answers} 个回答${scope2.partial ? "，将保存为部分记录" : ""}。`
       );
     }
@@ -4561,7 +5542,7 @@ label.msg-row:active{background:var(--brand-soft)}
             if (wasPrint) void doExport();
             else {
               v.run.focus();
-              announce("已返回导出设置，当前选择已保留。");
+              announce2("已返回导出设置，当前选择已保留。");
             }
           },
           "btn btn-ghost"
@@ -4613,7 +5594,7 @@ label.msg-row:active{background:var(--brand-soft)}
         history = { kind: "applied", lost };
         resetResult();
         render(true);
-        announce(
+        announce2(
           `已采用历史记录，共 ${ms.length} 条。${lost ? `有 ${lost} 条选择无法匹配，请重新核对。` : ""}`
         );
       } catch (error) {
@@ -4672,7 +5653,7 @@ label.msg-row:active{background:var(--brand-soft)}
       history = { kind: "idle" };
       result = { kind: "idle" };
       render(true);
-      announce(
+      announce2(
         `已重新读取 ${ms.length} 条消息。${lost ? `${lost} 条选择无法可靠匹配，请重新核对。` : ""}`
       );
       void loadEarlier();
@@ -4682,7 +5663,7 @@ label.msg-row:active{background:var(--brand-soft)}
       const next = streaming();
       if (next === isStreaming) {
         if (explicit)
-          announce(next ? "回答仍在生成，请稍候。" : "回答已结束，可以导出。");
+          announce2(next ? "回答仍在生成，请稍候。" : "回答已结束，可以导出。");
         return;
       }
       const wasStreaming = isStreaming;
@@ -4714,7 +5695,7 @@ label.msg-row:active{background:var(--brand-soft)}
       result = { kind: "cancelled" };
       render(true);
       v.run.focus();
-      announce("已取消导出，当前选择已保留。");
+      announce2("已取消导出，当前选择已保留。");
     }
     async function doExport() {
       if (busy() || closed) return;
@@ -4769,7 +5750,7 @@ label.msg-row:active{background:var(--brand-soft)}
                 if (exportTask !== ownTask || closed) return;
                 result = { kind: "rendering", current, total };
                 render();
-                announce(`正在生成 PNG 长图，第 ${current} 段，共 ${total} 段。`);
+                announce2(`正在生成 PNG 长图，第 ${current} 段，共 ${total} 段。`);
               }
             );
           if (exportTask !== task || closed) return;
@@ -4777,7 +5758,7 @@ label.msg-row:active{background:var(--brand-soft)}
           download(blob, file.name);
           result = { kind: "success", file };
         }
-        announce(
+        announce2(
           f === "PDF" ? "已打开打印预览，请在浏览器中另存为 PDF。" : "已交给浏览器下载，请在下载列表中查看。"
         );
       } catch (error) {

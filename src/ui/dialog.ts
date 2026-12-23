@@ -24,6 +24,7 @@ import { prepareHistory, verifyBranch } from "../domain/history";
 import { throwIfAborted } from "../domain/operations";
 import { icon } from "./icons";
 import { sheet } from "./styles";
+import { mountTimeline, setTimelineSuppressed, syncTimeline } from "./timeline";
 import {
   el,
   button,
@@ -75,11 +76,14 @@ export function mount() {
     ctl.setAttribute("aria-haspopup", "dialog");
     ctl.setAttribute("aria-controls", "export-dialog");
     root.append(ctl);
+    mountTimeline(root);
     doc.body.append(host);
   }
+  if (root) mountTimeline(root);
   if (closeActive && activeUrl !== state()) closeActive();
   else refreshActive?.();
   if (ctl) ctl.hidden = !route();
+  syncTimeline();
 }
 
 function open() {
@@ -149,6 +153,7 @@ function open() {
   activeUrl = url;
   closeActive = close;
   refreshActive = refreshPage;
+  setTimelineSuppressed(true);
 
   const focusKey = (key: string) => {
     const node = [
@@ -239,6 +244,7 @@ function open() {
       doc.body.style.overflow = priorOverflow;
     v.back.remove();
     closeActive = refreshActive = null;
+    setTimelineSuppressed(false);
     if (prior?.isConnected) prior.focus();
     else ctl?.focus();
   }

@@ -1,10 +1,19 @@
-ChatGPT 单会话导出 0.4.2 — 验证记录
+ChatGPT 单会话导出 0.5.0 — 验证记录
 日期：2026-12-23
 
 npm run check
 - TypeScript: passed
 - Vite build: passed
-- Vitest: 11 test files passed; 130 tests passed
+- Vitest: 13 test files passed; 143 tests passed
+
+0.5.0 对话时间轴
+- 新增时间轴标记布局、摘要/截断、稳定/回退消息标识、收藏解析测试
+- 鼠标悬停/聚焦提示、点击跳转、方向键/Home/End 切换通过
+- 长按约 0.55 秒收藏、释放后的点击抑制、再次长按取消通过
+- 收藏按会话 ID 持久化；路由切换加载各自收藏；storage 事件跨标签同步通过
+- 导出窗口打开时隐藏、关闭后恢复；首页/空会话隐藏；深色/浅色类切换通过
+- Chromium 合成夹具（1440x900 浅色/深色、390x844 移动端）：12 条提问，提示框在桌面和移动端均完整可见，点击第 4 条后高亮第 4 条，长按收藏写入 localStorage
+- Chromium 超长会话夹具（40 条提问）：40 个标记无丢失，最小间距 26px；轨道高度 1050px，在顶部/中部/底部随对话滚动同步，当前标记始终可见，点击标记后高亮对应提问
 
 0.4.1 图示回归
 - 静态 each 循环、旧导出副本兼容、嵌套循环/索引、属性与文本转义通过
@@ -17,7 +26,7 @@ npm run check
 - caption/title 卡片、仅含强调标签的布局段落转为富文本；真实代码树与带语言代码块保持代码框
 - 标题区、评分卡按原始网页样式调整；用户提供的 17:12 导出副本仅保留 1 个真实代码块，零模板/HTML 标签泄漏
 
-可选浏览器检查：node scripts/verify-ui.mjs
+可选浏览器检查：node scripts/verify-ui.mjs（0.4.2 基线回归，0.5.0 重新运行通过）
 - Chromium，编译后的真实 userscript，合成会话与拦截 API（不访问真实用户数据）
 - HTML / MD 实际下载通过；PNG 真实 html2canvas 渲染与文件签名通过
 - PNG 取消后 iframe 移除、迟到 canvas 释放、不额外下载、新任务成功
@@ -29,4 +38,4 @@ npm run check
 可复现步骤、截图及未验证边界：
 design/export-dialog/implementation/README.md
 
-尚未覆盖：真实已登录 ChatGPT 完整流程、极长会话实测、Safari/Firefox、读屏软件、系统 PDF 保存。
+尚未覆盖：真实已登录 ChatGPT 完整流程与真实 DOM 实机交互、真实极长会话、Safari/Firefox、读屏软件、系统 PDF 保存。

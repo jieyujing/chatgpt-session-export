@@ -167,6 +167,54 @@ function collect(): Message[] {
     };
   });
 }
+export interface TimelineTurn {
+  id: string;
+  stableId: boolean;
+  text: string;
+  element: Element;
+}
+/**
+ * Lightweight scan for the conversation timeline: only user prompts are read,
+ * and the full message/component parser is intentionally avoided. The timeline
+ * mirrors what the page currently has loaded, just like the visible export.
+ */
+function timelineTurns(): TimelineTurn[] {
+  const m = doc.querySelector("main");
+  if (!m) return [];
+  let nodes = [...m.querySelectorAll(scope)].filter(
+    (n) =>
+      n.getAttribute("data-message-author-role") === "user" &&
+      !n.parentElement?.closest(scope),
+  );
+  if (!nodes.length)
+    nodes = [...m.querySelectorAll('[data-user-message-bubble="true"]')].filter(
+      (n) => !n.parentElement?.closest(scope),
+    );
+  return nodes.map((n, index) => {
+    const idContainer =
+      n.closest(
+        '[data-turn-id],[data-testid^="conversation-turn-"],[data-turn-key]',
+      ) || n;
+    const directId = n.getAttribute("data-message-id") || "";
+    const containerId = idContainer.getAttribute("data-message-id") || "";
+    const id =
+      directId ||
+      containerId ||
+      idContainer.getAttribute("data-turn-id") ||
+      (idContainer.getAttribute("data-turn-key") || "snapshot-" + index) +
+        ":user";
+    const body =
+      n.querySelector(".whitespace-pre-wrap,[data-message-text]") || n;
+    let text = (body.textContent || "").replace(/\s+/g, " ").trim();
+    text = text.replace(/^(?:you\s+said|said|您说|你说)\s*[:：]?\s*/i, "");
+    return {
+      id,
+      stableId: Boolean(directId || containerId),
+      text,
+      element: n,
+    };
+  });
+}
 function streaming() {
   return !!doc.querySelector(
     '[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]',
@@ -195,4 +243,12 @@ function pagemeta(ms: Message[]) {
   };
 }
 
-export { collect, streaming, conversationTitle, pagemeta, route, state };
+export {
+  collect,
+  streaming,
+  conversationTitle,
+  pagemeta,
+  route,
+  state,
+  timelineTurns,
+};
