@@ -1,0 +1,1329 @@
+// ==UserScript==
+// @name         ChatGPT 单会话导出
+// @namespace    local.chat-session-export
+// @version      0.3.0
+// @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
+// @match        https://chatgpt.com/*
+// @grant        none
+// @noframes
+// @run-at       document-start
+// @require      https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js
+// @require      https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js
+// @require      https://cdn.jsdelivr.net/npm/markdown-it-texmath@1.0.0/texmath.min.js
+// @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
+// ==/UserScript==
+(function() {
+  "use strict";
+  function rawForOriginal(m) {
+    const p = m.content?.parts;
+    let s = Array.isArray(p) ? p.map((x) => typeof x === "string" ? x : "[附件或非文本内容未导出]").join("\n\n") : "[非文本内容未导出]";
+    if (!Array.isArray(p) || p.length !== 1 || typeof p[0] !== "string") return s;
+    const cs = Array.isArray(m.metadata?.genui_components) ? m.metadata.genui_components : [];
+    let end = s.length;
+    for (const c of cs.filter((x) => x?.type === "cite").sort((a, b) => b.start_index - a.start_index)) {
+      const a = c.start_index, b = c.end_index;
+      if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > end || b <= a)
+        continue;
+      const tag = s.slice(a, b);
+      if (!/^<Cite\b[^>]*\/>$/.test(tag)) continue;
+      const links = [];
+      for (const v of Array.isArray(c.safe_urls) ? c.safe_urls : []) {
+        try {
+          const u = new URL(v.url);
+          if ((u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password)
+            links.push(
+              "[来源" + (links.length + 1) + "](<" + u.href.replace(/</g, "%3C").replace(/>/g, "%3E") + ">)"
+            );
+        } catch {
+        }
+      }
+      if (links.length) {
+        s = s.slice(0, a) + links.join(" ") + s.slice(b);
+        end = a;
+      }
+    }
+    return s;
+  }
+  function convertCodeBlocks(s) {
+    const lines = s.split("\n");
+    let fence = null, out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (fence) {
+        out.push(line);
+        const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+        if (close && close[1][0] === fence[0] && close[1].length >= fence.length)
+          fence = null;
+        continue;
+      }
+      const f = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (f) {
+        fence = f[1];
+        out.push(line);
+        continue;
+      }
+      const start = line.match(/^<CodeBlock\b([^>]*)>\s*$/);
+      if (!start) {
+        out.push(line);
+        continue;
+      }
+      let j = i + 1;
+      while (j < lines.length && !/^<\/CodeBlock>\s*$/.test(lines[j])) j++;
+      if (j === lines.length) {
+        out.push(line);
+        continue;
+      }
+      const code = lines.slice(i + 1, j);
+      const max = code.join("\n").match(/`+/g) || [];
+      const ticks = "`".repeat(Math.max(3, ...max.map((x) => x.length + 1)));
+      const lang = (start[1].match(/\blanguage=["']([a-z0-9_+.-]+)["']/i) || [])[1] || "";
+      out.push(ticks + lang, ...code, ticks);
+      i = j;
+    }
+    return out.join("\n");
+  }
+  function convertLists(s) {
+    const lines = s.split("\n"), out = [];
+    let fence = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (fence) {
+        out.push(line);
+        const c = line.match(/^ {0,3}(`+|~+)\s*$/);
+        if (c && c[1][0] === fence[0] && c[1].length >= fence.length)
+          fence = null;
+        continue;
+      }
+      const f = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (f) {
+        fence = f[1];
+        out.push(line);
+        continue;
+      }
+      const start = line.match(/^ {0,3}<list\b([^>]*)>\s*$/i);
+      if (!start) {
+        out.push(line);
+        continue;
+      }
+      let j = i + 1;
+      while (j < lines.length && !/^ {0,3}<\/list>\s*$/i.test(lines[j])) j++;
+      if (j === lines.length) {
+        out.push(line);
+        continue;
+      }
+      let items = [], curr = null, ok = true;
+      for (let k = i + 1; k < j; k++) {
+        const v = lines[k];
+        if (/^\s*<list-item>\s*$/i.test(v)) {
+          if (curr) {
+            ok = false;
+            break;
+          }
+          curr = [];
+        } else if (/^\s*<\/list-item>\s*$/i.test(v)) {
+          if (!curr) {
+            ok = false;
+            break;
+          }
+          items.push(curr);
+          curr = null;
+        } else if (curr) {
+          if (/^\s*(?:<list\b|<\/?list-item\b|`{3,}|~{3,})/i.test(v)) {
+            ok = false;
+            break;
+          }
+          curr.push(v);
+        } else if (v.trim()) {
+          ok = false;
+          break;
+        }
+      }
+      if (curr || !items.length || items.some((x) => !x.some((y) => y.trim())))
+        ok = false;
+      if (!ok) {
+        out.push(line);
+        continue;
+      }
+      const numbered = /\bmarker\s*=\s*["']number["']/i.test(start[1]);
+      out.push("");
+      items.forEach((body, idx) => {
+        while (body.length && !body[0].trim()) body.shift();
+        while (body.length && !body[body.length - 1].trim()) body.pop();
+        const indent = Math.min(
+          ...body.filter((x) => x.trim()).map((x) => (x.match(/^[ \t]*/) || [""])[0].length)
+        );
+        const b = body.map((x) => x.trim() ? x.slice(indent) : "");
+        const marker2 = numbered ? idx + 1 + ". " : "- ";
+        out.push(
+          marker2 + b[0],
+          ...b.slice(1).map((x) => x ? " ".repeat(marker2.length) + x : ""),
+          ""
+        );
+      });
+      i = j;
+    }
+    return out.join("\n");
+  }
+  function convertLinks(s) {
+    let fence = "";
+    return s.split("\n").map((line) => {
+      const f = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (fence) {
+        if (f && f[1][0] === fence[0] && f[1].length >= fence.length && /^\s*$/.test(f[2]))
+          fence = "";
+        return line;
+      }
+      if (f) {
+        fence = f[1];
+        return line;
+      }
+      if (/^(?: {4}|\t)/.test(line) || line.includes("`") || line.includes("\\<Link"))
+        return line;
+      return line.replace(
+        /<Link\s+url="([^"\r\n]+)"\s+title="([^"\r\n]*)"\s*\/>/g,
+        (full, href, title) => {
+          try {
+            const u = new URL(href);
+            if (!/^https?:$/.test(u.protocol) || u.username || u.password)
+              return full;
+            const label = Array.from(
+              title || href,
+              (c) => "\\[]*_".includes(c) ? "\\" + c : c
+            ).join("");
+            return "[" + label + "](<" + u.href.replace(/</g, "%3C").replace(/>/g, "%3E") + ">)";
+          } catch (_) {
+            return full;
+          }
+        }
+      );
+    }).join("\n");
+  }
+  function rawFor(m) {
+    return convertLinks(convertLists(convertCodeBlocks(rawForOriginal(m))));
+  }
+  function cleanBoxes(s) {
+    const a = s.split("\n"), out = [];
+    let fence = null;
+    for (let i = 0; i < a.length; i++) {
+      const fm = a[i].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (fm) {
+        const c = fm[1];
+        if (!fence) fence = c;
+        else if (c[0] === fence[0] && c.length >= fence.length && /^\s*$/.test(fm[2]))
+          fence = null;
+        out.push(a[i]);
+        continue;
+      }
+      if (fence || !/^ {0,3}<box\b[^>]*>\s*$/.test(a[i])) {
+        out.push(a[i]);
+        continue;
+      }
+      let stack = [], buf = [], ok = true, j = i;
+      for (; j < a.length; j++) {
+        const t = a[j].trim(), op = t.match(/^<(box|row)\b[^>]*>$/), cl = t.match(/^<\/(box|row)>$/), tx = t.match(/^<text\b[^>]*>([^<]*)<\/text>$/);
+        if (op) {
+          stack.push(op[1]);
+          continue;
+        }
+        if (cl) {
+          if (stack.pop() !== cl[1]) {
+            ok = false;
+            break;
+          }
+          if (!stack.length) break;
+          continue;
+        }
+        if (tx) {
+          buf.push(tx[1]);
+          continue;
+        }
+        if (/^<icon\b[^>]*name=["']arrow-down["'][^>]*\/>$/.test(t)) {
+          buf.push("↓");
+          continue;
+        }
+        if (/^<icon\b[^>]*name=["'](?:chart-line|calendar-days|activity)["'][^>]*\/>$/.test(
+          t
+        ))
+          continue;
+        if (/^<divider\s+color=["']subtle["']\s*\/>$/.test(t)) {
+          buf.push("");
+          continue;
+        }
+        if (!t || /^\*\*[^<]+\*\*$/.test(t)) {
+          buf.push(t);
+          continue;
+        }
+        ok = false;
+        break;
+      }
+      if (ok && !stack.length && j < a.length) {
+        out.push(buf.join("\n"));
+        i = j;
+      } else out.push(a[i]);
+    }
+    return out.join("\n");
+  }
+  function cleanBadges(s) {
+    let f = null;
+    return s.split("\n").map((l) => {
+      const m = l.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (m) {
+        const c = m[1];
+        if (!f) f = c;
+        else if (c[0] === f[0] && c.length >= f.length) f = null;
+        return l;
+      }
+      if (f || !/^ {0,3}\|/.test(l) || l.includes("`")) return l;
+      return l.replace(/<badge\b[^>]*>([^<>]*)<\/badge>/g, "$1");
+    }).join("\n");
+  }
+  function messageKey(m) {
+    return JSON.stringify([m.id, m.role, m.seq, m.content, m.labels]);
+  }
+  function uniqueIndex(ms) {
+    const index = /* @__PURE__ */ new Map();
+    for (const [i, m] of ms.entries()) {
+      if (!m.id || index.has(m.id))
+        throw new Error("消息 ID 缺失或重复，无法验证分支。");
+      index.set(m.id, i);
+    }
+    return index;
+  }
+  function assertVisibleSubset(snapshot, visible) {
+    if (!visible.length) throw new Error("当前页面没有可验证消息。");
+    const index = uniqueIndex(snapshot);
+    uniqueIndex(visible);
+    let last = -1;
+    for (const m of visible) {
+      const i = index.get(m.id);
+      if (i === void 0 || i <= last || messageKey(snapshot[i]) !== messageKey(m))
+        throw new Error("当前可见内容或分支已变化，请关闭后重新扫描。");
+      last = i;
+    }
+  }
+  function assertApiBranch(history, visible) {
+    if (!visible.length || visible.some((m) => !m.stableId))
+      throw new Error("没有可靠的页面消息 ID，无法验证接口分支；保留网页记录。");
+    const index = uniqueIndex(history);
+    uniqueIndex(visible);
+    let last = -1;
+    for (const m of visible) {
+      const i = index.get(m.id);
+      if (i === void 0 || i <= last || history[i].role !== m.role)
+        throw new Error("接口消息与当前分支不匹配；保留网页记录。");
+      last = i;
+    }
+  }
+  function mergePages(newestFirst) {
+    const result = /* @__PURE__ */ new Map();
+    for (const page of [...newestFirst].reverse()) {
+      uniqueIndex(page.records);
+      const existing = [...result.keys()];
+      const overlap = page.records.filter((m) => result.has(m.id)).map((m) => m.id);
+      if (overlap.length && (overlap.some((id, i) => page.records[i]?.id !== id) || overlap.some(
+        (id, i) => existing[existing.length - overlap.length + i] !== id
+      )))
+        throw new Error("分页重叠顺序异常。");
+      for (const m of page.records) {
+        const old = result.get(m.id);
+        if (old && (old.role !== m.role || JSON.stringify(old.content) !== JSON.stringify(m.content)))
+          throw new Error("分页消息内容冲突。");
+        if (!old) result.set(m.id, m);
+      }
+    }
+    if (!result.size) throw new Error("接口未返回可导出的问答。");
+    return [...result.values()].map((m, i) => ({ ...m, seq: i + 1 }));
+  }
+  function preserveSelection(old, next, indices) {
+    const index = uniqueIndex(next);
+    const out = /* @__PURE__ */ new Set();
+    for (const i of indices) {
+      const m = old[i], j = m && index.get(m.id);
+      if (m && m.stableId && j !== void 0 && next[j].stableId && next[j].role === m.role)
+        out.add(j);
+    }
+    return out;
+  }
+  function throwIfAborted(signal) {
+    signal.throwIfAborted();
+  }
+  function abortable(promise, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const cancel = () => reject(signal.reason);
+      signal.addEventListener("abort", cancel, { once: true });
+      Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+    });
+  }
+  async function withTimeout(fn, parent, ms = 2e4) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort(parent.reason);
+    parent.addEventListener("abort", cancel, { once: true });
+    if (parent.aborted) cancel();
+    const timer = setTimeout(
+      () => controller.abort(new Error("请求超时，请重试。")),
+      ms
+    );
+    try {
+      throwIfAborted(controller.signal);
+      return await abortable(fn(controller.signal), controller.signal);
+    } finally {
+      clearTimeout(timer);
+      parent.removeEventListener("abort", cancel);
+    }
+  }
+  function planPages(total, intervals, height = 1200, maxPages = 100) {
+    if (!Number.isFinite(total) || total <= 0 || height <= 10)
+      throw new Error("无效页面尺寸。");
+    const parts = [];
+    for (let start = 0; start < total; ) {
+      let end = Math.min(total, start + height);
+      if (end < total) {
+        let old;
+        do {
+          old = end;
+          for (const [a, b] of intervals)
+            if (a < end && b > end) end = Math.min(end, a);
+        } while (end < old);
+        if (end <= start + 10)
+          throw new Error("内容无法安全分页，请改用 HTML 或 PDF。");
+      }
+      parts.push([start, end]);
+      if (parts.length > maxPages)
+        throw new Error("图片超过 100 页，请分段选择或改用 HTML/PDF。");
+      start = end;
+    }
+    return parts;
+  }
+  function endpoint(input, origin) {
+    const u = new URL(input, origin);
+    const m = u.pathname.match(
+      /^\/backend-api\/conversations\/([a-z0-9-]+)(\/messages)?$/i
+    );
+    return u.origin === origin && m ? { id: m[1], root: !m[2] } : null;
+  }
+  function decodePage(value) {
+    const j = value;
+    if (!j || !Array.isArray(j.messages) || !j.page_info || typeof j.page_info.has_previous_page !== "boolean")
+      throw new Error("接口响应格式异常。");
+    const records = j.messages.filter(
+      (m) => m && !m.metadata?.is_visually_hidden_from_conversation && (m.author?.role === "user" || m.author?.role === "assistant" && m.channel === "final" && m.recipient === "all")
+    ).map((m) => {
+      if (typeof m.id !== "string" || !m.id)
+        throw new Error("接口消息 ID 异常。");
+      return {
+        id: m.id,
+        role: m.author.role,
+        source: "api",
+        stableId: true,
+        seq: null,
+        content: { text: cleanBadges(cleanBoxes(rawFor(m))), raw: true },
+        labels: []
+      };
+    });
+    const cursor = j.page_info.start_cursor;
+    return {
+      records,
+      info: {
+        start_cursor: typeof cursor === "string" ? cursor : null,
+        has_previous_page: j.page_info.has_previous_page
+      }
+    };
+  }
+  class FetchCapture {
+    constructor(win) {
+      this.win = win;
+      this.original = win.fetch;
+    }
+    win;
+    latest = null;
+    epoch = 0;
+    original;
+    wrapper = null;
+    install() {
+      if (this.wrapper) return;
+      const self = this;
+      this.wrapper = function(...args) {
+        let ep = null, request, epoch = 0;
+        try {
+          const input = args[0], raw = typeof input === "string" ? new URL(input, self.win.location.href).href : input instanceof URL ? input.href : input.url;
+          ep = endpoint(raw, self.win.location.origin);
+          const method = (args[1]?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+          if (!ep?.root || ep.id !== self.routeId() || method !== "GET")
+            ep = null;
+          if (ep) {
+            request = new Request(raw, {
+              method: "GET",
+              headers: args[1]?.headers ?? (input instanceof Request ? input.headers : void 0),
+              credentials: args[1]?.credentials ?? (input instanceof Request ? input.credentials : void 0)
+            });
+            epoch = ++self.epoch;
+            self.latest = null;
+          }
+        } catch {
+          ep = null;
+        }
+        const p = self.original.apply(this, args);
+        if (ep && request) {
+          const id = ep.id, headers = new Headers(request.headers), credentials = request.credentials;
+          void p.then(async (r) => {
+            if (!r.ok || !r.url) return;
+            const returned = endpoint(r.url, self.win.location.origin);
+            if (!returned?.root || returned.id !== id) return;
+            const root2 = decodePage(await r.clone().json());
+            if (epoch === self.epoch && id === self.routeId())
+              self.latest = { id, root: root2, headers, credentials, epoch };
+          }).catch(() => {
+          });
+        }
+        return p;
+      };
+      this.win.fetch = this.wrapper;
+      this.win.addEventListener("pagehide", () => {
+        this.latest = null;
+        this.epoch++;
+      });
+    }
+    routeId() {
+      return this.win.location.pathname.match(/\/c\/([a-z0-9-]+)/i)?.[1];
+    }
+    current() {
+      return this.latest?.id === this.routeId() ? this.latest : null;
+    }
+    request(url, init) {
+      return this.original.call(this.win, url, init);
+    }
+  }
+  async function loadHistory(root2, request, origin, signal, check, progress) {
+    const chain = [root2.root], cursors = /* @__PURE__ */ new Set();
+    let page = root2.root;
+    while (page.info.has_previous_page) {
+      throwIfAborted(signal);
+      check();
+      const cursor = page.info.start_cursor;
+      if (!cursor || cursors.has(cursor) || cursors.size >= 1e3)
+        throw new Error("分页游标异常，无法核实完整性。");
+      cursors.add(cursor);
+      progress(chain.length + 1);
+      const u = new URL(
+        "/backend-api/conversations/" + encodeURIComponent(root2.id) + "/messages",
+        origin
+      );
+      u.searchParams.set("before", cursor);
+      u.searchParams.set("num_turns", "50");
+      page = await withTimeout(async (s) => {
+        const r = await request(u.href, {
+          method: "GET",
+          headers: root2.headers,
+          credentials: root2.credentials,
+          mode: "same-origin",
+          redirect: "error",
+          cache: "no-store",
+          signal: s
+        });
+        if (!r.ok) throw new Error("直接分页失败（HTTP " + r.status + "）。");
+        return decodePage(await r.json());
+      }, signal);
+      chain.push(page);
+    }
+    throwIfAborted(signal);
+    check();
+    return mergePages(chain);
+  }
+  const capture = typeof window !== "undefined" ? new FetchCapture(window) : null;
+  const doc$2 = document, scope = "[data-message-author-role]", route = () => /^\/(?:g\/[^/]+\/)?c\/[a-z0-9-]+\/?$/i.test(location.pathname);
+  const state = () => location.origin + location.pathname;
+  const keep = new Set(
+    "p div span h1 h2 h3 h4 h5 h6 blockquote pre code ul ol li table thead tbody tfoot tr th td strong em del s kbd sub sup br hr a".split(
+      " "
+    )
+  );
+  const avoid = 'script,style,noscript,svg,iframe,canvas,button,input,textarea,select,form,[role="button"],[aria-hidden="true"],[hidden],.sr-only,.visually-hidden';
+  function extract(n) {
+    if (n.nodeType === 3) return { text: n.nodeValue ?? "" };
+    if (!(n instanceof HTMLElement) || n.matches(avoid)) return null;
+    if (n.matches(".katex")) {
+      const tex = n.querySelector(
+        'annotation[encoding="application/x-tex"]'
+      )?.textContent;
+      if (tex)
+        return {
+          math: true,
+          text: n.closest(".katex-display") ? "\n$$\n" + tex + "\n$$\n" : "$" + tex + "$"
+        };
+    }
+    if (n.matches("img,picture,video,audio,object,embed"))
+      return { text: "[媒体未导出]" };
+    const t = { B: "strong", I: "em", STRIKE: "del" }[n.tagName] || n.tagName.toLowerCase(), k = keep.has(t) ? t : "span";
+    const kids = () => [...n.childNodes].map(extract).filter((x) => x !== null);
+    if (k === "pre") {
+      const code = n.querySelector("code");
+      const lang = [...code?.classList || []].find((i) => /^language-[a-z0-9_+#.-]+$/i.test(i))?.slice(9) || "";
+      return {
+        k,
+        lang,
+        c: [
+          {
+            text: (code ? code.textContent : n.innerText || n.textContent) ?? ""
+          }
+        ]
+      };
+    }
+    let href = "";
+    if (k === "a") {
+      const raw = n.getAttribute("href") || "", label = n.getAttribute("download") || n.textContent?.trim() || "附件";
+      if (/^sandbox:|^blob:/i.test(raw) || n.hasAttribute("download"))
+        return { text: "[附件：" + label + "，未导出]" };
+      try {
+        const u = new URL(raw, location.href);
+        if (u.origin === location.origin && /\/(?:backend-api|api)\/(?:files|assets)\b|\/sandbox\//i.test(
+          u.pathname
+        ))
+          return { text: "[附件：" + label + "，未导出]" };
+        if (/^https?:$/.test(u.protocol) && !u.username && !u.password && raw)
+          href = u.href;
+      } catch {
+      }
+    }
+    return { k, c: kids(), ...href ? { href } : {} };
+  }
+  function collect() {
+    const m = doc$2.querySelector("main");
+    if (!m) return [];
+    const old = [...m.querySelectorAll(scope)].filter(
+      (n) => ["assistant", "user"].includes(
+        n.getAttribute("data-message-author-role") ?? ""
+      ) && !n.parentElement?.closest(scope)
+    );
+    const nodes = old.length ? old : [
+      ...m.querySelectorAll(
+        '[data-user-message-bubble="true"],[data-response-body]'
+      )
+    ];
+    return nodes.map((n, index) => {
+      const role = n.getAttribute("data-message-author-role") === "assistant" || n.hasAttribute("data-response-body") ? "assistant" : "user", el = n.closest(
+        '[data-turn-id],[data-testid^="conversation-turn-"],[data-turn-key]'
+      ) || n;
+      const id = n.getAttribute("data-message-id") || (n.getAttribute("data-response-body") && !/^(true|false)$/i.test(n.getAttribute("data-response-body") ?? "") ? n.getAttribute("data-response-body") : "") || el.getAttribute("data-turn-id") || (el.getAttribute("data-turn-key") || "snapshot-" + index) + ":" + role, tid = el.getAttribute("data-testid") || "";
+      const seq = /conversation-turn-(\d+)/.exec(tid)?.[1];
+      let body = n.querySelector(
+        role === "assistant" ? '.markdown,.prose,[data-markdown-text-style="assistant-message"]' : ".whitespace-pre-wrap"
+      ) || n;
+      if (role === "assistant" && n.querySelectorAll(".markdown").length > 1)
+        body = n;
+      const content = extract(body), labels2 = [...n.querySelectorAll("img[alt]")].map((i) => i.alt.trim()).filter(Boolean);
+      return {
+        id,
+        source: "dom",
+        stableId: !!(n.getAttribute("data-message-id") || /^[a-z0-9-]{16,}$/i.test(n.getAttribute("data-response-body") || "") && n.getAttribute("data-response-body")),
+        seq: seq == null ? null : Number(seq),
+        role,
+        content: content || { k: "div", c: [] },
+        labels: labels2,
+        body
+      };
+    });
+  }
+  function streaming() {
+    return !!doc$2.querySelector(
+      '[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]'
+    );
+  }
+  function pagemeta(ms) {
+    const seq = ms.map((m) => m.seq), numbered = seq.length > 0 && seq.every((v) => Number.isSafeInteger(v));
+    return {
+      gap: numbered && seq.some((v, i) => i > 0 && v !== (seq[i - 1] ?? -1) + 1)
+    };
+  }
+  const tick = String.fromCharCode(96);
+  const esc = (s) => String(s).replace(
+    /[&<>"']/g,
+    (c) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    })[c]
+  );
+  let renderer;
+  function renderRaw(s) {
+    s = cleanBadges(cleanBoxes(s));
+    if (!renderer) {
+      if (typeof markdownit !== "function" || typeof texmath !== "function" || typeof katex === "undefined")
+        throw Error("渲染依赖不可用");
+      renderer = markdownit({ html: false, linkify: false }).use(texmath, {
+        engine: katex,
+        delimiters: ["dollars", "brackets"],
+        katexOptions: { output: "mathml", throwOnError: false, trust: false }
+      });
+      renderer.inline.ruler.before(
+        "html_inline",
+        "chatgpt_component",
+        (state2, silent) => {
+          const src = state2.src.slice(state2.pos);
+          const m = src.match(/^<(Chart|AsyncImageGroup)\b[\s\S]*?\/>/i);
+          if (m) {
+            if (!silent)
+              state2.push("text", "", 0).content = m[1].toLowerCase() === "chart" ? "[图表未导出]" : "[图片未导出]";
+            state2.pos += m[0].length;
+            return true;
+          }
+          const t = src.match(/^<\/?(?:text|caption|box|row|icon)\b[^<>]*>/i);
+          if (!t) return false;
+          state2.pos += t[0].length;
+          return true;
+        }
+      );
+      renderer.renderer.rules.image = (tokens, i) => "[图片未导出：" + esc(tokens[i].content || "图片") + "]";
+    }
+    return renderer.render(s);
+  }
+  function html(n) {
+    if ("text" in n && n.raw) return renderRaw(n.text);
+    if ("text" in n && n.math && typeof katex !== "undefined") {
+      const display = n.text.startsWith("\n$$");
+      const tex = display ? n.text.trim().slice(2, -2).trim() : n.text.slice(1, -1);
+      return katex.renderToString(tex, {
+        displayMode: display,
+        output: "mathml",
+        throwOnError: false,
+        trust: false
+      });
+    }
+    if ("text" in n) return esc(n.text);
+    if (n.k === "br" || n.k === "hr") return "<" + n.k + ">";
+    return "<" + n.k + (n.href ? ' href="' + esc(n.href) + '" rel="noreferrer noopener"' : "") + ">" + n.c.map(html).join("") + "</" + n.k + ">";
+  }
+  function plain(n) {
+    return "text" in n ? n.text : n.k === "br" ? "\n" : n.c.map(plain).join("");
+  }
+  const block = new Set(
+    "div p pre blockquote ul ol li table h1 h2 h3 h4 h5 h6 hr".split(" ")
+  );
+  const longTick = (s) => Math.max(0, ...(s.match(/[\u0060]+/g) || []).map((t) => t.length));
+  function md(n) {
+    if ("text" in n && (n.math || n.raw)) return n.text;
+    if ("text" in n) return n.text.replace(/[\\*_~<>\u0060\[\]]/g, "\\$&");
+    const v = () => n.c.map(md).join("");
+    switch (n.k) {
+      case "h1":
+      case "h2":
+      case "h3":
+      case "h4":
+      case "h5":
+      case "h6":
+        return "\n\n" + "#".repeat(Math.min(6, Number(n.k[1]) + 1)) + " " + v().trim() + "\n\n";
+      case "pre": {
+        const s = plain(n), f = tick.repeat(Math.max(3, 1 + longTick(s)));
+        return "\n\n" + f + (n.lang || "") + "\n" + s.replace(/\n$/, "") + "\n" + f + "\n\n";
+      }
+      case "code": {
+        const s = plain(n), f = tick.repeat(1 + longTick(s));
+        return f + (/^[\u0060 ]|[\u0060 ]$/.test(s) ? " " + s + " " : s) + f;
+      }
+      case "strong":
+        return "**" + v() + "**";
+      case "em":
+        return "_" + v() + "_";
+      case "del":
+      case "s":
+        return "~~" + v() + "~~";
+      case "a":
+        return n.href ? "[" + (v() || n.href) + "](<" + n.href.replace(/>/g, "%3E") + ">)" : v();
+      case "br":
+        return "  \n";
+      case "hr":
+        return "\n\n---\n\n";
+      case "ul":
+      case "ol":
+        return "\n\n" + n.c.filter((a) => "k" in a && a.k === "li").map((x, i) => {
+          const p = n.k === "ol" ? i + 1 + ". " : "- ";
+          return p + md(x).trim().replace(/\n/g, "\n" + " ".repeat(p.length));
+        }).join("\n") + "\n\n";
+      case "blockquote":
+        return "\n\n" + v().trim().split("\n").map((l) => "> " + l).join("\n") + "\n\n";
+      case "table": {
+        const rows = [];
+        const visit = (x) => {
+          if (!("k" in x)) return;
+          if (x.k === "tr")
+            rows.push(
+              x.c.filter((y) => "k" in y && (y.k === "td" || y.k === "th")).map(
+                (c) => md(c).trim().replace(/\|/g, "\\|").replace(/\n+/g, " ")
+              )
+            );
+          else if (x.c) x.c.forEach(visit);
+        };
+        visit(n);
+        if (!rows.length) return "";
+        const w = Math.max(...rows.map((r) => r.length)), line = (r) => "| " + Array.from({ length: w }, (_, i) => r[i] || "").join(" | ") + " |";
+        return "\n\n" + [
+          line(rows[0]),
+          line(Array(w).fill("---")),
+          ...rows.slice(1).map(line)
+        ].join("\n") + "\n\n";
+      }
+      default: {
+        const s = v();
+        return block.has(n.k) ? "\n\n" + s.trim() + "\n\n" : s;
+      }
+    }
+  }
+  const labels = { user: "问题", assistant: "回答" };
+  const style = ":root{color-scheme:light}*{box-sizing:border-box}body{max-width:900px;margin:36px auto;padding:0 24px;font:16px/1.65 system-ui,-apple-system,sans-serif;color:#142231;background:#fff;overflow-wrap:anywhere}h1{font-size:27px}small{color:#486076}article{margin:20px 0;padding:16px;border:1px solid #d6e0e9;border-radius:10px}h2{font-size:17px;margin:0 0 8px}pre{background:#f1f5f8;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;max-width:100%;width:100%;table-layout:fixed}td,th{border:1px solid #d6e0e9;padding:5px;text-align:left}blockquote{margin:8px 0;padding:0 12px;border-left:3px solid #a8bbce}a{color:#1b58a2}@page{size:A4;margin:16mm 13mm}@media print{body{margin:0;padding:0;max-width:none;font-size:10.5pt}article{border:none;margin:0 0 14pt;padding:0}h1,h2,h3{break-after:avoid-page}tr{break-inside:avoid-page}thead{display:table-header-group}}body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2{font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}@media print{article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}";
+  function footer(m) {
+    return m.labels.length ? "[图片未导出：" + m.labels.join("、") + "]" : "";
+  }
+  function htmlFile(out) {
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;"><title>' + esc(out.title) + "</title><style>" + style + "</style><body><h1>" + esc(out.title) + "</h1><p><small>" + esc(out.meta) + "</small></p>" + out.ms.map(
+      (m) => '<article class="' + m.role + '"><h2>' + labels[m.role] + "</h2>" + html(m.content) + (footer(m) ? "<p>" + esc(footer(m)) + "</p>" : "") + "</article>"
+    ).join("") + "</body></html>";
+  }
+  function markdown(out) {
+    return "# " + md({ text: out.title }) + "\n\n" + out.meta + "\n\n" + out.ms.map(
+      (m) => "## " + labels[m.role] + "\n\n" + md(m.content).trim() + (footer(m) ? "\n\n" + md({ text: footer(m) }) : "")
+    ).join("\n\n") + "\n";
+  }
+  const enc = new TextEncoder(), doc$1 = document;
+  async function pngFiles(out, check, signal, progress = () => {
+  }) {
+    if (typeof html2canvas !== "function") throw Error("图片渲染依赖不可用");
+    const f = document.createElement("iframe");
+    f.setAttribute("sandbox", "allow-same-origin");
+    f.style.cssText = "position:fixed;left:-10000px;top:0;width:900px;height:1400px;border:0;pointer-events:none";
+    const ready = new Promise((ok, fail) => {
+      f.onload = ok;
+      f.onerror = fail;
+    });
+    f.srcdoc = htmlFile(out);
+    document.body.appendChild(f);
+    try {
+      await withTimeout((s) => abortable(ready, s), signal);
+      const d = f.contentDocument;
+      if (!d || !d.body) throw Error("无法创建图片渲染页面");
+      if (d.fonts) await withTimeout((s) => abortable(d.fonts.ready, s), signal);
+      const intervals = [], add = (r) => {
+        if (r.width > 0 && r.height > 0) {
+          if (r.left < 0 || r.right > 901)
+            throw Error("内容超出图片宽度，请改用 HTML 或 PDF");
+          intervals.push([Math.floor(r.top) - 2, Math.ceil(r.bottom) + 2]);
+        }
+      };
+      const walker = d.createTreeWalker(d.body, NodeFilter.SHOW_TEXT);
+      let n;
+      while (n = walker.nextNode()) {
+        if (!n.nodeValue?.trim()) continue;
+        const range = d.createRange();
+        range.selectNodeContents(n);
+        for (const r of range.getClientRects()) add(r);
+      }
+      for (const m of d.querySelectorAll("math")) add(m.getBoundingClientRect());
+      const total = Math.ceil(
+        Math.max(
+          d.body.getBoundingClientRect().bottom + 36,
+          d.body.scrollHeight
+        )
+      ), parts = planPages(total, intervals);
+      d.documentElement.style.overflow = "hidden";
+      const results = [];
+      for (const [a, b] of parts) {
+        check();
+        throwIfAborted(signal);
+        progress(results.length + 1, parts.length);
+        const h = b - a;
+        f.style.height = h + "px";
+        d.documentElement.style.height = h + "px";
+        d.body.style.transform = "translateY(-" + a + "px)";
+        const page = await html2canvas(d.documentElement, {
+          foreignObjectRendering: true,
+          backgroundColor: "#fff",
+          x: 0,
+          y: 0,
+          width: 900,
+          height: h,
+          windowWidth: 900,
+          windowHeight: h,
+          scrollX: 0,
+          scrollY: 0,
+          scale: 2,
+          logging: false
+        });
+        throwIfAborted(signal);
+        if (page.width !== 1800 || page.height !== h * 2)
+          throw Error("图片画布尺寸异常");
+        if (intervals.some(([t, z]) => t < b && z > a)) {
+          const pctx = page.getContext("2d");
+          if (!pctx) throw Error("无法读取图片画布");
+          const p = pctx.getImageData(0, 0, page.width, page.height).data;
+          let ink = false;
+          for (let i = 0; i < p.length; i += 4)
+            if (p[i] < 245 || p[i + 1] < 245 || p[i + 2] < 245) {
+              ink = true;
+              break;
+            }
+          if (!ink) throw Error("图片页面为空，已取消导出；请改用 HTML 或 PDF");
+        }
+        const c = document.createElement("canvas");
+        c.width = page.width;
+        c.height = page.height + 96;
+        const ctx = c.getContext("2d");
+        if (!ctx) throw Error("无法创建图片画布");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.drawImage(page, 0, 48);
+        const blob = await new Promise(
+          (ok, no) => c.toBlob((x) => x ? ok(x) : no(Error("生成 PNG 失败")), "image/png")
+        );
+        throwIfAborted(signal);
+        results.push(blob);
+        page.width = page.height = c.width = c.height = 0;
+        if (results.reduce((n2, x) => n2 + x.size, 0) > 256 * 1024 * 1024)
+          throw Error("PNG 输出超过 256 MiB，请分段选择。");
+      }
+      check();
+      return results;
+    } finally {
+      f.remove();
+    }
+  }
+  const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
+    for (let j = 0; j < 8; j++) i = i & 1 ? 3988292384 ^ i >>> 1 : i >>> 1;
+    return i;
+  });
+  function crc(a) {
+    let c = 4294967295;
+    for (const b of a) c = crcTable[(c ^ b) & 255] ^ c >>> 8;
+    return (c ^ 4294967295) >>> 0;
+  }
+  async function zipFiles(files, check) {
+    if (files.length > 65535) throw Error("页数超出 ZIP 格式范围，请缩小选择。");
+    let offset = 0;
+    const data = [], dir = [];
+    const bytes = (n) => {
+      const a = new Uint8Array(n);
+      return [a, new DataView(a.buffer)];
+    };
+    for (let i = 0; i < files.length; i++) {
+      check();
+      const name = enc.encode(
+        "page-" + String(i + 1).padStart(
+          Math.max(3, String(files.length).length),
+          "0"
+        ) + ".png"
+      ), blob = files[i], s = blob.size, sum = crc(new Uint8Array(await blob.arrayBuffer()));
+      if (offset + s + 30 + name.length >= 4294967295)
+        throw Error("ZIP 超过 4 GB，请缩小选择。");
+      const [l, h] = bytes(30);
+      h.setUint32(0, 67324752, true);
+      h.setUint16(4, 20, true);
+      h.setUint32(14, sum, true);
+      h.setUint32(18, s, true);
+      h.setUint32(22, s, true);
+      h.setUint16(26, name.length, true);
+      const [c, d] = bytes(46);
+      d.setUint32(0, 33639248, true);
+      d.setUint16(4, 20, true);
+      d.setUint16(6, 20, true);
+      d.setUint32(16, sum, true);
+      d.setUint32(20, s, true);
+      d.setUint32(24, s, true);
+      d.setUint16(28, name.length, true);
+      d.setUint32(42, offset, true);
+      data.push(l, name, blob);
+      dir.push(c, name);
+      offset += 30 + name.length + s;
+    }
+    const [last, e] = bytes(22);
+    e.setUint32(0, 101010256, true);
+    e.setUint16(8, files.length, true);
+    e.setUint16(10, files.length, true);
+    e.setUint32(
+      12,
+      dir.reduce((a, b) => a + b.length, 0),
+      true
+    );
+    e.setUint32(16, offset, true);
+    check();
+    return new Blob([...data, ...dir, last], { type: "application/zip" });
+  }
+  function download(blob, name) {
+    const url = URL.createObjectURL(blob), a = doc$1.createElement("a");
+    a.href = url;
+    a.download = name;
+    doc$1.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 12e4);
+  }
+  function print(out) {
+    const w = window.open("about:blank", "_blank");
+    if (!w) throw Error("浏览器阻止了打印页，请允许弹窗后重试。");
+    try {
+      w.opener = null;
+      w.document.open();
+      w.document.write(htmlFile(out));
+      w.document.close();
+      w.focus();
+      w.print();
+    } catch (e) {
+      w.close();
+      throw e;
+    }
+  }
+  const doc = document;
+  let host, root, activeModal = null, ctl, closeActive = null, activeUrl;
+  const E = (tag, txt = "", cls = "") => {
+    const e = doc.createElement(tag);
+    if (txt) e.textContent = txt;
+    if (cls) e.className = cls;
+    return e;
+  };
+  const button = (txt, fn, cls = "") => {
+    const e = E("button", txt, cls);
+    e.type = "button";
+    e.addEventListener("click", fn);
+    return e;
+  };
+  const sheet = ":host{all:initial;font:14px/1.45 system-ui,sans-serif;color:#142231}*{box-sizing:border-box}button,select{font:inherit;border:1px solid #aebdcc;border-radius:8px;background:#fff;color:#152336;padding:7px 10px;cursor:pointer}button:disabled,select:disabled{opacity:.5;cursor:default}.primary,.launch{background:#17604d;color:#fff;border:0}.launch{position:fixed;right:20px;bottom:115px;z-index:2147483645;box-shadow:0 2px 8px #0004}.back{position:fixed;inset:0;background:#0006;z-index:2147483646;display:grid;place-items:center}.pane{background:#fff;max-height:90vh;width:min(760px,95vw);padding:18px;border-radius:14px;display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto;gap:12px;box-shadow:0 12px 42px #0003}.line{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.list{overflow:auto;min-height:0;border:1px solid #d6e0e9;border-radius:8px}.round{padding:9px 10px;border-bottom:1px solid #e6edf2}.round:last-child{border-bottom:0}.row{display:flex;gap:8px;padding:4px 0}.snippet{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:95%}.status{color:#385269}.warning{color:#8e4312}h2{font-size:21px;margin:0 auto 0 0}.num{font-weight:bold}.foot{display:grid;gap:5px}.empty{padding:12px}";
+  function mount() {
+    if (!host && doc.body) {
+      host = E("div");
+      host.dataset.localChatExport = "";
+      root = host.attachShadow({ mode: "open" });
+      const css = E("style", sheet);
+      root.append(css);
+      ctl = button("导出会话", open, "launch");
+      root.append(ctl);
+      doc.body.append(host);
+    }
+    if (activeModal && activeUrl !== state()) closeActive?.();
+    if (ctl) ctl.hidden = !route();
+  }
+  function open() {
+    if (!route() || activeModal || !root) return;
+    const shadow = root;
+    const url = state(), controller = new AbortController(), signal = controller.signal;
+    let ms = collect(), domSnapshot = ms, mode = "whole", selected = /* @__PURE__ */ new Set(), accepted = false, closed = false, busy = false, includeAll = false;
+    const prior = doc.activeElement;
+    activeUrl = url;
+    closeActive = close;
+    const back = E("div", "", "back"), pane = E("section", "", "pane");
+    back.append(pane);
+    shadow.append(back);
+    activeModal = back;
+    pane.setAttribute("role", "dialog");
+    pane.setAttribute("aria-modal", "true");
+    pane.setAttribute("aria-label", "导出 ChatGPT 当前会话");
+    const top = E("div", "", "line"), head = E("h2", "导出当前会话");
+    top.append(head, button("关闭", close));
+    const controls = E("div", "", "line"), modes = E("select");
+    modes.setAttribute("aria-label", "导出范围");
+    for (const [v, t] of [
+      ["whole", "整段会话"],
+      ["select", "选择问答"],
+      ["answers", "仅选回答"]
+    ]) {
+      const e = E("option", t);
+      e.value = v;
+      modes.append(e);
+    }
+    const load = button("加载较早的消息", loadEarlier), all = button("选择已加载的全部回答", () => {
+      selected = new Set(
+        ms.flatMap((m, i) => m.role === "assistant" ? [i] : [])
+      );
+      includeAll = true;
+      accepted = false;
+      render();
+    });
+    const clear = button("清空选择", () => {
+      selected.clear();
+      includeAll = false;
+      accepted = false;
+      render();
+    });
+    controls.append(modes, load, all, clear);
+    const msg = E("div", "", "status"), list = E("div", "", "list"), foot = E("div", "", "foot"), selection = E("div", "", "num"), confirmation = E("label", "", "line"), affirm = E("input"), confirmLabel = E("span", "已了解完整性无法核实，保存为部分记录。");
+    affirm.type = "checkbox";
+    confirmation.append(affirm, confirmLabel);
+    const actions = E("div", "", "line"), format = E("select");
+    format.setAttribute("aria-label", "文件格式");
+    for (const f of ["MD", "HTML", "PNG", "PDF"]) {
+      const o = E("option", f);
+      o.value = f;
+      format.append(o);
+    }
+    const run = button("导出", doExport, "primary"), feedback = E("div", "", "status");
+    feedback.setAttribute("aria-live", "polite");
+    actions.append(format, run);
+    foot.append(selection, confirmation, actions, feedback);
+    pane.append(top, controls, msg, list, foot);
+    const visibleNow = () => mode === "whole" ? ms : ms.filter(
+      (m, i) => selected.has(i) && (mode !== "answers" || m.role === "assistant")
+    );
+    let apiRoot = null;
+    const check = () => {
+      throwIfAborted(signal);
+      if (closed || !route() || state() !== url)
+        throw Error("已取消，或当前会话已切换。请重新打开导出。");
+      if (streaming()) throw Error("回答仍在生成。请等待结束后重试。");
+      const now = collect();
+      assertVisibleSubset(domSnapshot, now);
+      if (apiRoot) {
+        if (capture?.current() !== apiRoot)
+          throw Error("会话数据已刷新，请重新打开导出。");
+        assertApiBranch(ms, now);
+      }
+    };
+    function close() {
+      closed = true;
+      controller.abort(new Error("已取消导出。"));
+      activeModal = null;
+      closeActive = null;
+      back.remove();
+      if (prior instanceof HTMLElement) prior.focus();
+    }
+    pane.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+      if (e.key === "Tab") {
+        const xs = [
+          ...pane.querySelectorAll("button,select,input")
+        ].filter((x) => !x.disabled && x.getClientRects().length);
+        if (e.shiftKey && shadow.activeElement === xs[0]) {
+          e.preventDefault();
+          xs.at(-1)?.focus();
+        } else if (!e.shiftKey && shadow.activeElement === xs.at(-1)) {
+          e.preventDefault();
+          xs[0]?.focus();
+        }
+      }
+    });
+    modes.addEventListener("change", () => {
+      mode = modes.value;
+      accepted = false;
+      includeAll = false;
+      if (mode === "answers")
+        selected = new Set(
+          [...selected].filter((i) => ms[i]?.role === "assistant")
+        );
+      render();
+    });
+    affirm.addEventListener("change", () => {
+      accepted = affirm.checked;
+      update();
+    });
+    format.addEventListener("change", update);
+    function update() {
+      const a = visibleNow(), uq = a.filter((m) => m.role === "user").length, ap = a.length - uq, q = mode === "whole" || includeAll;
+      selection.textContent = "已选 " + uq + " 个问题、" + ap + " 个回答 · " + (apiRoot ? "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") + " · 不含附件原件";
+      confirmation.style.display = q || apiRoot ? "flex" : "none";
+      affirm.checked = accepted;
+      affirm.disabled = busy;
+      run.disabled = busy || !a.length || (q || !!apiRoot) && !accepted;
+      format.disabled = busy;
+      modes.disabled = busy;
+      load.disabled = busy;
+      run.textContent = format.value === "PDF" ? "打开 PDF 打印预览" : q || apiRoot ? "导出部分记录" : "导出选段";
+      all.hidden = mode !== "answers";
+      all.disabled = busy;
+      clear.hidden = mode === "whole";
+      clear.disabled = busy;
+    }
+    function render() {
+      const y = list.scrollTop, rounds = [];
+      list.replaceChildren();
+      for (let i = 0; i < ms.length; i++) {
+        if (ms[i].role === "user" || !rounds.length) rounds.push([]);
+        rounds.at(-1).push(i);
+      }
+      if (!rounds.length)
+        list.append(
+          E(
+            "div",
+            "未识别到会话消息。可等待页面加载后重试；不会生成空文件。",
+            "empty"
+          )
+        );
+      const changed = () => {
+        includeAll = false;
+        accepted = false;
+        update();
+      };
+      function checkbox(initial, change, label) {
+        const c = E("input");
+        c.type = "checkbox";
+        c.checked = initial;
+        c.disabled = busy;
+        c.setAttribute("aria-label", label);
+        c.addEventListener("change", () => change(c.checked));
+        return c;
+      }
+      for (const [j, g] of rounds.entries()) {
+        const ids = g.filter(
+          (i) => mode !== "answers" || ms[i].role === "assistant"
+        );
+        if (!ids.length) continue;
+        const card = E("div", "", "round"), title = E("label", "", "line");
+        if (mode === "select" && ids.length > 1) {
+          const b = checkbox(
+            ids.every((i) => selected.has(i)),
+            (v) => {
+              ids.forEach((i) => v ? selected.add(i) : selected.delete(i));
+              changed();
+              render();
+            },
+            "选择第 " + (j + 1) + " 轮"
+          );
+          b.indeterminate = ids.some((i) => selected.has(i)) && !b.checked;
+          title.append(b);
+        }
+        title.append(E("strong", "第 " + (j + 1) + " 轮"));
+        card.append(title);
+        for (const i of ids) {
+          const m = ms[i], label = E("label", "", "row"), preview = plain(m.content).replace(/\s+/g, " ").trim().slice(0, 200) || "[无可预览文本]";
+          if (mode !== "whole")
+            label.append(
+              checkbox(
+                selected.has(i),
+                (v) => {
+                  v ? selected.add(i) : selected.delete(i);
+                  changed();
+                  if (mode === "select") {
+                    const group = title.querySelector("input");
+                    if (group) {
+                      group.checked = ids.every((k) => selected.has(k));
+                      group.indeterminate = ids.some((k) => selected.has(k)) && !group.checked;
+                    }
+                  }
+                },
+                "第 " + (j + 1) + " 轮" + labels[m.role]
+              )
+            );
+          label.append(E("span", labels[m.role] + "：" + preview, "snippet"));
+          card.append(label);
+        }
+        list.append(card);
+      }
+      const meta = pagemeta(ms);
+      msg.textContent = "当前识别 " + ms.length + " 条。" + (meta.gap ? "可见轮次编号不连续。" : "") + "网页无法独立核实历史是否完整；整段和全选回答需确认后另存为部分记录。";
+      list.scrollTop = y;
+      update();
+    }
+    async function loadEarlier() {
+      if (busy) return;
+      busy = true;
+      feedback.className = "status";
+      feedback.textContent = "正在核对接口及分页…";
+      render();
+      try {
+        check();
+        const api = capture;
+        const root2 = api?.current();
+        if (!root2 || !api)
+          throw Error("未捕获当前会话接口；可刷新后重试。仍可导出可见网页记录。");
+        const initial = collect();
+        if (initial.some((m) => !m.stableId))
+          throw Error("没有可靠的页面消息 ID，无法验证接口分支；保留网页记录。");
+        const validate = () => {
+          check();
+          if (api.current() !== root2) throw Error("接口数据已刷新，请重新打开。");
+        };
+        const next = await loadHistory(
+          root2,
+          api.request.bind(api),
+          location.origin,
+          signal,
+          validate,
+          (n) => {
+            feedback.textContent = "正在直接请求接口，第 " + n + " 页…";
+          }
+        );
+        validate();
+        assertApiBranch(next, collect());
+        selected = preserveSelection(ms, next, selected);
+        ms = next;
+        apiRoot = root2;
+        accepted = false;
+        includeAll = false;
+        feedback.textContent = "接口加载 " + ms.length + " 条问答；可见消息 ID 和顺序已核对，历史内容及分支仍未独立核实。";
+      } catch (e) {
+        if (!closed) {
+          feedback.textContent = e instanceof Error ? e.message : String(e);
+          feedback.className = "warning";
+        }
+      } finally {
+        if (!closed) {
+          busy = false;
+          render();
+        }
+      }
+    }
+    async function doExport() {
+      if (busy) return;
+      try {
+        check();
+        const f = format.value, q = mode === "whole" || includeAll, a = visibleNow();
+        if (!a.length || (q || !!apiRoot) && !accepted) return;
+        const title = mode === "answers" || a.every((m) => m.role === "assistant") ? "ChatGPT 回答选段" : mode === "whole" ? "ChatGPT 会话记录" : "ChatGPT 问答选段";
+        const date = /* @__PURE__ */ new Date(), meta = (q || apiRoot ? "部分记录（历史完整性及分支未独立核实）" : "选段") + " · " + a.length + " 条 · " + date.toLocaleString("zh-CN", { hour12: false });
+        const out = { title, meta, ms: a }, name = title.replaceAll(" ", "-") + "-" + date.toISOString().slice(0, 10) + (q || apiRoot ? "-部分" : "");
+        busy = true;
+        feedback.className = "status";
+        feedback.textContent = "正在准备本地文件…";
+        render();
+        if (f === "PDF") {
+          print(out);
+          feedback.textContent = "请在打印预览选择「另存为 PDF」。关闭预览不代表已保存。";
+        } else {
+          let file, ext = f.toLowerCase();
+          if (f === "MD")
+            file = new Blob([markdown(out)], {
+              type: "text/markdown;charset=utf-8"
+            });
+          else if (f === "HTML")
+            file = new Blob([htmlFile(out)], { type: "text/html;charset=utf-8" });
+          else {
+            const imgs = await pngFiles(out, check, signal, (i, n) => {
+              feedback.textContent = "正在生成 PNG " + i + "/" + n + " 页…";
+            });
+            if (imgs.length === 1) file = imgs[0];
+            else {
+              file = await zipFiles(imgs, check);
+              ext = "zip";
+            }
+          }
+          check();
+          download(file, name + "." + ext);
+          feedback.textContent = "已交给浏览器下载。";
+        }
+      } catch (e) {
+        if (!closed) {
+          feedback.textContent = e instanceof Error ? e.message : String(e);
+          feedback.className = "warning";
+        }
+      } finally {
+        if (!closed) {
+          busy = false;
+          render();
+        }
+      }
+    }
+    render();
+    modes.focus();
+    loadEarlier();
+  }
+  const marker = /* @__PURE__ */ Symbol.for("local.chat-session-export.installed");
+  const runtime = window;
+  if (!runtime[marker]) {
+    runtime[marker] = true;
+    capture?.install();
+    mount();
+    setInterval(mount, 800);
+  }
+})();

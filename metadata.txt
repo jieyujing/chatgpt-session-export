@@ -1,0 +1,14 @@
+// ==UserScript==
+// @name         ChatGPT 单会话导出
+// @namespace    local.chat-session-export
+// @version      0.3.0
+// @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
+// @match        https://chatgpt.com/*
+// @grant        none
+// @noframes
+// @run-at       document-start
+// @require      https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js
+// @require      https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js
+// @require      https://cdn.jsdelivr.net/npm/markdown-it-texmath@1.0.0/texmath.min.js
+// @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
+// ==/UserScript==

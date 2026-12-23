@@ -1,0 +1,218 @@
+declare const html2canvas: (
+  node: HTMLElement,
+  options: Record<string, unknown>,
+) => Promise<HTMLCanvasElement>;
+import { htmlFile } from "./document";
+import type { ExportDocument } from "../domain/model";
+import {
+  planPages,
+  throwIfAborted,
+  withTimeout,
+  abortable,
+} from "../domain/operations";
+const enc = new TextEncoder(),
+  doc = document;
+async function pngFiles(
+  out: ExportDocument,
+  check: () => void,
+  signal: AbortSignal,
+  progress: (page: number, total: number) => void = () => {},
+): Promise<Blob[]> {
+  if (typeof html2canvas !== "function") throw Error("图片渲染依赖不可用");
+  const f = document.createElement("iframe");
+  f.setAttribute("sandbox", "allow-same-origin");
+  f.style.cssText =
+    "position:fixed;left:-10000px;top:0;width:900px;height:1400px;border:0;pointer-events:none";
+  const ready = new Promise((ok, fail) => {
+    f.onload = ok;
+    f.onerror = fail;
+  });
+  f.srcdoc = htmlFile(out);
+  document.body.appendChild(f);
+  try {
+    await withTimeout((s) => abortable(ready, s), signal);
+    const d = f.contentDocument;
+    if (!d || !d.body) throw Error("无法创建图片渲染页面");
+    if (d.fonts) await withTimeout((s) => abortable(d.fonts.ready, s), signal);
+    const intervals: [number, number][] = [],
+      add = (r: DOMRect) => {
+        if (r.width > 0 && r.height > 0) {
+          if (r.left < 0 || r.right > 901)
+            throw Error("内容超出图片宽度，请改用 HTML 或 PDF");
+          intervals.push([Math.floor(r.top) - 2, Math.ceil(r.bottom) + 2]);
+        }
+      };
+    const walker = d.createTreeWalker(d.body, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (!n.nodeValue?.trim()) continue;
+      const range = d.createRange();
+      range.selectNodeContents(n);
+      for (const r of range.getClientRects()) add(r);
+    }
+    for (const m of d.querySelectorAll("math")) add(m.getBoundingClientRect());
+    const total = Math.ceil(
+        Math.max(
+          d.body.getBoundingClientRect().bottom + 36,
+          d.body.scrollHeight,
+        ),
+      ),
+      parts = planPages(total, intervals);
+    d.documentElement.style.overflow = "hidden";
+    const results: Blob[] = [];
+    for (const [a, b] of parts) {
+      check();
+      throwIfAborted(signal);
+      progress(results.length + 1, parts.length);
+      const h = b - a;
+      f.style.height = h + "px";
+      d.documentElement.style.height = h + "px";
+      d.body.style.transform = "translateY(-" + a + "px)";
+      const page = await html2canvas(d.documentElement, {
+        foreignObjectRendering: true,
+        backgroundColor: "#fff",
+        x: 0,
+        y: 0,
+        width: 900,
+        height: h,
+        windowWidth: 900,
+        windowHeight: h,
+        scrollX: 0,
+        scrollY: 0,
+        scale: 2,
+        logging: false,
+      });
+      throwIfAborted(signal);
+      if (page.width !== 1800 || page.height !== h * 2)
+        throw Error("图片画布尺寸异常");
+      if (intervals.some(([t, z]) => t < b && z > a)) {
+        const pctx = page.getContext("2d");
+        if (!pctx) throw Error("无法读取图片画布");
+        const p = pctx.getImageData(0, 0, page.width, page.height).data;
+        let ink = false;
+        for (let i = 0; i < p.length; i += 4)
+          if (p[i] < 245 || p[i + 1] < 245 || p[i + 2] < 245) {
+            ink = true;
+            break;
+          }
+        if (!ink) throw Error("图片页面为空，已取消导出；请改用 HTML 或 PDF");
+      }
+      const c = document.createElement("canvas");
+      c.width = page.width;
+      c.height = page.height + 96;
+      const ctx = c.getContext("2d");
+      if (!ctx) throw Error("无法创建图片画布");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(page, 0, 48);
+      const blob = await new Promise<Blob>((ok, no) =>
+        c.toBlob((x) => (x ? ok(x) : no(Error("生成 PNG 失败"))), "image/png"),
+      );
+      throwIfAborted(signal);
+      results.push(blob);
+      page.width = page.height = c.width = c.height = 0;
+      if (results.reduce((n, x) => n + x.size, 0) > 256 * 1024 * 1024)
+        throw Error("PNG 输出超过 256 MiB，请分段选择。");
+    }
+    check();
+    return results;
+  } finally {
+    f.remove();
+  }
+}
+const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
+  for (let j = 0; j < 8; j++) i = i & 1 ? 0xedb88320 ^ (i >>> 1) : i >>> 1;
+  return i;
+});
+function crc(a: Uint8Array) {
+  let c = 0xffffffff;
+  for (const b of a) c = crcTable[(c ^ b) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+async function zipFiles(files: Blob[], check: () => void): Promise<Blob> {
+  if (files.length > 65535) throw Error("页数超出 ZIP 格式范围，请缩小选择。");
+  let offset = 0;
+  const data: BlobPart[] = [],
+    dir: Uint8Array<ArrayBuffer>[] = [];
+  const bytes = (
+    n: number,
+  ): [Uint8Array<ArrayBuffer>, DataView<ArrayBuffer>] => {
+    const a = new Uint8Array(n);
+    return [a, new DataView(a.buffer)];
+  };
+  for (let i = 0; i < files.length; i++) {
+    check();
+    const name = enc.encode(
+        "page-" +
+          String(i + 1).padStart(
+            Math.max(3, String(files.length).length),
+            "0",
+          ) +
+          ".png",
+      ),
+      blob = files[i],
+      s = blob.size,
+      sum = crc(new Uint8Array(await blob.arrayBuffer()));
+    if (offset + s + 30 + name.length >= 0xffffffff)
+      throw Error("ZIP 超过 4 GB，请缩小选择。");
+    const [l, h] = bytes(30);
+    h.setUint32(0, 0x04034b50, true);
+    h.setUint16(4, 20, true);
+    h.setUint32(14, sum, true);
+    h.setUint32(18, s, true);
+    h.setUint32(22, s, true);
+    h.setUint16(26, name.length, true);
+    const [c, d] = bytes(46);
+    d.setUint32(0, 0x02014b50, true);
+    d.setUint16(4, 20, true);
+    d.setUint16(6, 20, true);
+    d.setUint32(16, sum, true);
+    d.setUint32(20, s, true);
+    d.setUint32(24, s, true);
+    d.setUint16(28, name.length, true);
+    d.setUint32(42, offset, true);
+    data.push(l, name, blob);
+    dir.push(c, name);
+    offset += 30 + name.length + s;
+  }
+  const [last, e] = bytes(22);
+  e.setUint32(0, 0x06054b50, true);
+  e.setUint16(8, files.length, true);
+  e.setUint16(10, files.length, true);
+  e.setUint32(
+    12,
+    dir.reduce((a, b) => a + b.length, 0),
+    true,
+  );
+  e.setUint32(16, offset, true);
+  check();
+  return new Blob([...data, ...dir, last], { type: "application/zip" });
+}
+function download(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob),
+    a = doc.createElement("a");
+  a.href = url;
+  a.download = name;
+  doc.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
+}
+function print(out: ExportDocument): void {
+  // Separate document; no DOM cloning or page chrome, and no script/content network.
+  const w = window.open("about:blank", "_blank");
+  if (!w) throw Error("浏览器阻止了打印页，请允许弹窗后重试。");
+  try {
+    w.opener = null;
+    w.document.open();
+    w.document.write(htmlFile(out));
+    w.document.close();
+    w.focus();
+    w.print();
+  } catch (e) {
+    w.close();
+    throw e;
+  }
+}
+
+export { pngFiles, zipFiles, download, print };
