@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.3.2
+// @version      0.4.0
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -12,6 +12,29 @@
 // @require      https://cdn.jsdelivr.net/npm/markdown-it-texmath@1.0.0/texmath.min.js
 // @require      https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js
 // ==/UserScript==
+/*!
+ * Phosphor Icons 2.1.1 — MIT License
+ * Source: https://unpkg.com/@phosphor-icons/core@2.1.1/LICENSE
+ * Copyright (c) 2023 Phosphor Icons
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 (function() {
   "use strict";
   function rawForOriginal(m) {
@@ -766,19 +789,19 @@
         node.remove();
         continue;
       }
-      const el = node;
-      const tag = el.tagName.toLowerCase();
+      const el2 = node;
+      const tag = el2.tagName.toLowerCase();
       if (droppedComponentTags.has(tag)) {
-        el.remove();
+        el2.remove();
         continue;
       }
       if (!allowedComponentTags.has(tag)) {
-        sanitizeComponentTree(el);
-        while (el.firstChild) parent.insertBefore(el.firstChild, el);
-        el.remove();
+        sanitizeComponentTree(el2);
+        while (el2.firstChild) parent.insertBefore(el2.firstChild, el2);
+        el2.remove();
         continue;
       }
-      for (const attr of [...el.attributes]) {
+      for (const attr of [...el2.attributes]) {
         const name = attr.name.toLowerCase();
         const value = attr.value;
         if (name.startsWith("on") || [
@@ -790,37 +813,37 @@
           "poster",
           "data"
         ].includes(name)) {
-          el.removeAttribute(attr.name);
+          el2.removeAttribute(attr.name);
           continue;
         }
         if (name === "href" || name === "xlink:href") {
           const v = value.trim();
           if (!v.startsWith("#") && !(tag === "a" && /^https?:\/\//i.test(v)))
-            el.removeAttribute(attr.name);
+            el2.removeAttribute(attr.name);
           continue;
         }
         if (name === "style") {
           const css = sanitizeCss(value);
-          if (css.trim()) el.setAttribute(attr.name, css);
-          else el.removeAttribute(attr.name);
+          if (css.trim()) el2.setAttribute(attr.name, css);
+          else el2.removeAttribute(attr.name);
           continue;
         }
         if (name === "class" || name === "id" || name === "role" || name === "xmlns" || name === "xmlns:xlink" || name.startsWith("data-") || name.startsWith("aria-"))
           continue;
         if (name.includes("{") || name.includes("}") || /javascript:/i.test(value) || /url\s*\(/i.test(value) && !/url\s*\(\s*['"]?#/i.test(value)) {
-          el.removeAttribute(attr.name);
+          el2.removeAttribute(attr.name);
           continue;
         }
       }
       if (tag === "a") {
-        const href = el.getAttribute("href") || "";
+        const href = el2.getAttribute("href") || "";
         if (/^https?:\/\//i.test(href)) {
-          el.setAttribute("target", "_blank");
-          el.setAttribute("rel", "noreferrer noopener");
+          el2.setAttribute("target", "_blank");
+          el2.setAttribute("rel", "noreferrer noopener");
         }
       }
-      if (tag === "style") el.textContent = sanitizeCss(el.textContent || "");
-      sanitizeComponentTree(el);
+      if (tag === "style") el2.textContent = sanitizeCss(el2.textContent || "");
+      sanitizeComponentTree(el2);
     }
   }
   function escapeRegExp(s) {
@@ -977,24 +1000,24 @@
   function namespaceIds(root2, namespace) {
     const ids = /* @__PURE__ */ new Map();
     let counter = 0;
-    for (const el of root2.querySelectorAll("[id]")) {
-      const oldId = el.getAttribute("id");
+    for (const el2 of root2.querySelectorAll("[id]")) {
+      const oldId = el2.getAttribute("id");
       if (!oldId) continue;
       let newId = ids.get(oldId);
       if (!newId) {
         newId = namespace + "-id-" + counter++;
         ids.set(oldId, newId);
-        el.setAttribute("id", newId);
+        el2.setAttribute("id", newId);
       } else {
-        el.setAttribute("id", namespace + "-id-" + counter++);
+        el2.setAttribute("id", namespace + "-id-" + counter++);
       }
     }
     return ids;
   }
   function rewriteComponentRefs(root2, ids) {
     if (!ids.size) return;
-    for (const el of root2.querySelectorAll("*")) {
-      for (const attr of [...el.attributes]) {
+    for (const el2 of root2.querySelectorAll("*")) {
+      for (const attr of [...el2.attributes]) {
         const name = attr.name.toLowerCase();
         let value = attr.value;
         if (name === "href" || name === "xlink:href") {
@@ -1006,7 +1029,7 @@
         } else if (name !== "id") {
           value = rewriteUrlRefs(value, ids);
         }
-        if (value !== attr.value) el.setAttribute(attr.name, value);
+        if (value !== attr.value) el2.setAttribute(attr.name, value);
       }
     }
   }
@@ -1412,11 +1435,6 @@
     return mergePages(chain);
   }
   const capture = typeof window !== "undefined" ? new FetchCapture(window) : null;
-  const scopeLabels = {
-    whole: "整段会话",
-    select: "选择问答",
-    answers: "仅选回答"
-  };
   function eligible(mode, message) {
     return mode !== "answers" || message.role === "assistant";
   }
@@ -1455,9 +1473,7 @@
       (conversationTitle2 || "").replace(/\s+/g, " ").trim() || fallbackTitle || "ChatGPT 会话"
     ).slice(0, 120).join("").trim() || "ChatGPT 会话";
     const action = printPreview ? "打开 PDF 打印预览" : partial ? "导出部分记录" : "导出选段";
-    function prepare(date) {
-      const label = partial ? "部分记录（历史完整性及分支未独立核实）" : "选段";
-      const meta = `${label} · ${records.length} 条 · ${date.toLocaleString("zh-CN", { hour12: false })}`;
+    function filename(date) {
       const day = [
         date.getFullYear(),
         String(date.getMonth() + 1).padStart(2, "0"),
@@ -1466,10 +1482,17 @@
       const fileTitle = Array.from(
         title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "")
       ).slice(0, 80).join("").replace(/^-+|-+$/g, "") || "ChatGPT-会话";
-      const name = `${fileTitle}-${day}${partial ? "-部分" : ""}`;
+      return `${fileTitle}-${day}${partial ? "-部分" : ""}`;
+    }
+    function prepare(date) {
+      const label = partial ? "部分记录（历史完整性及分支未独立核实）" : "选段";
+      const meta = `${label} · ${records.length} 条 · ${date.toLocaleString("zh-CN", { hour12: false })}`;
+      const name = filename(date);
       return { out: { title, meta, ms: records }, name };
     }
     return {
+      title,
+      filename,
       questions,
       answers,
       partial,
@@ -1485,18 +1508,18 @@
     )
   );
   const avoid = 'script,style,noscript,svg,iframe,canvas,button,input,textarea,select,form,[role="button"],[aria-hidden="true"],[hidden],.sr-only,.visually-hidden';
-  function isDiagramSvg(el) {
-    if (el.closest('button,[role="button"],a[download]')) return false;
+  function isDiagramSvg(el2) {
+    if (el2.closest('button,[role="button"],a[download]')) return false;
     const labels2 = [
-      ...el.querySelectorAll("text, tspan, foreignObject, foreignobject")
+      ...el2.querySelectorAll("text, tspan, foreignObject, foreignobject")
     ].map((n) => n.textContent || "").join("").trim();
     if (labels2) return true;
-    const shapes = el.querySelectorAll(
+    const shapes = el2.querySelectorAll(
       "rect, circle, ellipse, line, polyline, polygon, path, use"
     ).length;
-    const viewBox = (el.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
-    const w = parseFloat(el.getAttribute("width") || "0");
-    const h = parseFloat(el.getAttribute("height") || "0");
+    const viewBox = (el2.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+    const w = parseFloat(el2.getAttribute("width") || "0");
+    const h = parseFloat(el2.getAttribute("height") || "0");
     const wide = viewBox.length === 4 && (viewBox[2] >= 64 || viewBox[3] >= 64) || w >= 64 || h >= 64;
     if (!wide) return false;
     return shapes >= 2 || viewBox.length === 4 && (viewBox[2] >= 200 || viewBox[3] >= 150);
@@ -1567,10 +1590,10 @@
       )
     ];
     return nodes.map((n, index) => {
-      const role = n.getAttribute("data-message-author-role") === "assistant" || n.hasAttribute("data-response-body") ? "assistant" : "user", el = n.closest(
+      const role = n.getAttribute("data-message-author-role") === "assistant" || n.hasAttribute("data-response-body") ? "assistant" : "user", el2 = n.closest(
         '[data-turn-id],[data-testid^="conversation-turn-"],[data-turn-key]'
       ) || n;
-      const id = n.getAttribute("data-message-id") || (n.getAttribute("data-response-body") && !/^(true|false)$/i.test(n.getAttribute("data-response-body") ?? "") ? n.getAttribute("data-response-body") : "") || el.getAttribute("data-turn-id") || (el.getAttribute("data-turn-key") || "snapshot-" + index) + ":" + role, tid = el.getAttribute("data-testid") || "";
+      const id = n.getAttribute("data-message-id") || (n.getAttribute("data-response-body") && !/^(true|false)$/i.test(n.getAttribute("data-response-body") ?? "") ? n.getAttribute("data-response-body") : "") || el2.getAttribute("data-turn-id") || (el2.getAttribute("data-turn-key") || "snapshot-" + index) + ":" + role, tid = el2.getAttribute("data-testid") || "";
       const seq = /conversation-turn-(\d+)/.exec(tid)?.[1];
       let body = n.querySelector(
         role === "assistant" ? '.markdown,.prose,[data-markdown-text-style="assistant-message"]' : ".whitespace-pre-wrap"
@@ -1601,10 +1624,10 @@
       const cleaned = raw.replace(/\s*[-–—|]\s*(?:ChatGPT|OpenAI)\s*$/i, "").replace(/^(?:ChatGPT|OpenAI)\s*[-–—|]\s*/i, "").trim();
       if (cleaned && !/^(?:ChatGPT|OpenAI)$/i.test(cleaned)) return cleaned;
     }
-    const el = doc$2.querySelector(
+    const el2 = doc$2.querySelector(
       '[data-testid="conversation-title"], [data-testid*="conversation-title"]'
     );
-    const text = el?.textContent?.replace(/\s+/g, " ").trim() || "";
+    const text = el2?.textContent?.replace(/\s+/g, " ").trim() || "";
     return text && !/^(?:ChatGPT|OpenAI)$/i.test(text) ? text : "";
   }
   function pagemeta(ms) {
@@ -1944,7 +1967,7 @@
         f.style.height = h + "px";
         d.documentElement.style.height = h + "px";
         d.body.style.transform = "translateY(-" + a + "px)";
-        const page = await html2canvas(d.documentElement, {
+        const rendering = html2canvas(d.documentElement, {
           foreignObjectRendering: true,
           backgroundColor: "#fff",
           x: 0,
@@ -1958,6 +1981,14 @@
           scale,
           logging: false
         });
+        void rendering.then(
+          (page2) => {
+            if (signal.aborted) page2.width = page2.height = 0;
+          },
+          () => {
+          }
+        );
+        const page = await abortable(rendering, signal);
         throwIfAborted(signal);
         if (page.width !== width || page.height !== heights[i])
           throw Error("图片画布尺寸异常。");
@@ -1980,8 +2011,11 @@
       if (y + pngPadding !== height) throw Error("图片拼接高度异常。");
       check();
       throwIfAborted(signal);
-      const blob = await new Promise(
-        (ok, no) => c.toBlob((x) => x ? ok(x) : no(Error("生成 PNG 失败")), "image/png")
+      const blob = await abortable(
+        new Promise(
+          (ok, no) => c.toBlob((x) => x ? ok(x) : no(Error("生成 PNG 失败")), "image/png")
+        ),
+        signal
       );
       throwIfAborted(signal);
       if (blob.size > 256 * 1024 * 1024)
@@ -2070,148 +2104,1040 @@
       }
     };
   }
+  const paths = {
+    "download-simple": "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z",
+    x: "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z",
+    "check-circle": "M173.66,98.34a8,8,0,0,1,0,11.32l-56,56a8,8,0,0,1-11.32,0l-24-24a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35A8,8,0,0,1,173.66,98.34ZM232,128A104,104,0,1,1,128,24,104.11,104.11,0,0,1,232,128Zm-16,0a88,88,0,1,0-88,88A88.1,88.1,0,0,0,216,128Z",
+    "warning-circle": "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm-8-80V80a8,8,0,0,1,16,0v56a8,8,0,0,1-16,0Zm20,36a12,12,0,1,1-12-12A12,12,0,0,1,140,172Z",
+    info: "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z",
+    "shield-check": "M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.26,47,25.53a8,8,0,0,0,4.2,0c1-.27,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0ZM82.34,141.66a8,8,0,0,1,11.32-11.32L112,148.69l50.34-50.35a8,8,0,0,1,11.32,11.32l-56,56a8,8,0,0,1-11.32,0Z",
+    "file-text": "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z",
+    "file-code": "M181.66,146.34a8,8,0,0,1,0,11.32l-24,24a8,8,0,0,1-11.32-11.32L164.69,152l-18.35-18.34a8,8,0,0,1,11.32-11.32Zm-72-24a8,8,0,0,0-11.32,0l-24,24a8,8,0,0,0,0,11.32l24,24a8,8,0,0,0,11.32-11.32L91.31,152l18.35-18.34A8,8,0,0,0,109.66,122.34ZM216,88V216a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V40A16,16,0,0,1,56,24h96a8,8,0,0,1,5.66,2.34l56,56A8,8,0,0,1,216,88Zm-56-8h28.69L160,51.31Zm40,136V96H152a8,8,0,0,1-8-8V40H56V216H200Z",
+    "file-png": "M60,144H44a8,8,0,0,0-8,8v56a8,8,0,0,0,16,0v-8h8a28,28,0,0,0,0-56Zm0,40H52V160h8a12,12,0,0,1,0,24Zm164,16.87a8,8,0,0,1-2.22,5.53A30.06,30.06,0,0,1,200,216c-17.65,0-32-16.15-32-36s14.35-36,32-36a29.45,29.45,0,0,1,16.48,5.11,8,8,0,0,1-9,13.27A13.21,13.21,0,0,0,200,160c-8.82,0-16,9-16,20s7.18,20,16,20a13.57,13.57,0,0,0,8-2.72V192a8,8,0,0,1,0-16h8a8,8,0,0,1,8,8ZM156,152v56a8,8,0,0,1-5.56,7.62A7.91,7.91,0,0,1,148,216a8,8,0,0,1-6.51-3.35L116,177v31a8,8,0,0,1-16,0V152a8,8,0,0,1,14.51-4.65L140,183V152a8,8,0,0,1,16,0ZM48,120a8,8,0,0,0,8-8V40h88V88a8,8,0,0,0,8,8h48v16a8,8,0,0,0,16,0V88a8,8,0,0,0-2.34-5.66l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40v72A8,8,0,0,0,48,120ZM160,51.31,188.69,80H160Z",
+    "file-pdf": "M224,152a8,8,0,0,1-8,8H192v16h16a8,8,0,0,1,0,16H192v16a8,8,0,0,1-16,0V152a8,8,0,0,1,8-8h32A8,8,0,0,1,224,152ZM92,172a28,28,0,0,1-28,28H56v8a8,8,0,0,1-16,0V152a8,8,0,0,1,8-8H64A28,28,0,0,1,92,172Zm-16,0a12,12,0,0,0-12-12H56v24h8A12,12,0,0,0,76,172Zm88,8a36,36,0,0,1-36,36H112a8,8,0,0,1-8-8V152a8,8,0,0,1,8-8h16A36,36,0,0,1,164,180Zm-16,0a20,20,0,0,0-20-20h-8v40h8A20,20,0,0,0,148,180ZM40,112V40A16,16,0,0,1,56,24h96a8,8,0,0,1,5.66,2.34l56,56A8,8,0,0,1,216,88v24a8,8,0,0,1-16,0V96H152a8,8,0,0,1-8-8V40H56v72a8,8,0,0,1-16,0ZM160,80h28.69L160,51.31Z",
+    "arrow-clockwise": "M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z",
+    printer: "M214.67,72H200V40a8,8,0,0,0-8-8H64a8,8,0,0,0-8,8V72H41.33C27.36,72,16,82.77,16,96v80a8,8,0,0,0,8,8H56v32a8,8,0,0,0,8,8H192a8,8,0,0,0,8-8V184h32a8,8,0,0,0,8-8V96C240,82.77,228.64,72,214.67,72ZM72,48H184V72H72ZM184,208H72V160H184Zm40-40H200V152a8,8,0,0,0-8-8H64a8,8,0,0,0-8,8v16H32V96c0-4.41,4.19-8,9.33-8H214.67c5.14,0,9.33,3.59,9.33,8Zm-24-52a12,12,0,1,1-12-12A12,12,0,0,1,200,116Z",
+    "list-checks": "M224,128a8,8,0,0,1-8,8H128a8,8,0,0,1,0-16h88A8,8,0,0,1,224,128ZM128,72h88a8,8,0,0,0,0-16H128a8,8,0,0,0,0,16Zm88,112H128a8,8,0,0,0,0,16h88a8,8,0,0,0,0-16ZM82.34,42.34,56,68.69,45.66,58.34A8,8,0,0,0,34.34,69.66l16,16a8,8,0,0,0,11.32,0l32-32A8,8,0,0,0,82.34,42.34Zm0,64L56,132.69,45.66,122.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32,0l32-32a8,8,0,0,0-11.32-11.32Zm0,64L56,196.69,45.66,186.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32,0l32-32a8,8,0,0,0-11.32-11.32Z",
+    stack: "M230.91,172A8,8,0,0,1,228,182.91l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,36,169.09l92,53.65,92-53.65A8,8,0,0,1,230.91,172ZM220,121.09l-92,53.65L36,121.09A8,8,0,0,0,28,134.91l96,56a8,8,0,0,0,8.06,0l96-56A8,8,0,1,0,220,121.09ZM24,80a8,8,0,0,1,4-6.91l96-56a8,8,0,0,1,8.06,0l96,56a8,8,0,0,1,0,13.82l-96,56a8,8,0,0,1-8.06,0l-96-56A8,8,0,0,1,24,80Zm23.88,0L128,126.74,208.12,80,128,33.26Z",
+    "chat-dots": "M116,128a12,12,0,1,1,12,12A12,12,0,0,1,116,128ZM84,140a12,12,0,1,0-12-12A12,12,0,0,0,84,140Zm88,0a12,12,0,1,0-12-12A12,12,0,0,0,172,140Zm60-76V192a16,16,0,0,1-16,16H83l-32.6,28.16-.09.07A15.89,15.89,0,0,1,40,240a16.13,16.13,0,0,1-6.8-1.52A15.85,15.85,0,0,1,24,224V64A16,16,0,0,1,40,48H216A16,16,0,0,1,232,64ZM40,224h0ZM216,64H40V224l34.77-30A8,8,0,0,1,80,192H216Z",
+    check: "M229.66,69.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,180.69,218.34,58.34a8,8,0,0,1,11.32,11.32Z"
+  };
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 256 256");
+    svg.setAttribute("class", "icon");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", paths[name]);
+    svg.append(path);
+    return svg;
+  }
+  const sheet = `
+:host{
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+
+  /* 表面与文字 */
+  --paper:#FBFAF6;
+  --surface:#FFFFFF;
+  --surface-2:#F4F2EC;
+  --surface-3:#ECEAE2;
+  --ink:#16251F;
+  --ink-2:#46574F;
+  --ink-3:#5F6F67;
+  --line:#E4E1D7;
+  --line-2:#D3D8D1;
+  --line-strong:#AEBAB2;
+
+  /* 品牌与状态 */
+  --brand:#17604D;
+  --brand-hover:#114C3D;
+  --brand-active:#0D3D31;
+  --brand-soft:#E8F2ED;
+  --brand-soft-2:#CFE4DA;
+  --on-brand:#FFFFFF;
+
+  --amber-ink:#7A4207;
+  --amber-bg:#FFF6E6;
+  --amber-line:#EBCB93;
+  --amber-solid:#9A4D08;
+  --amber-solid-hover:#7C3E06;
+
+  --danger-ink:#9B2C22;
+  --danger-bg:#FDF0EE;
+  --danger-line:#EFC4BD;
+
+  --info-ink:#1E4E79;
+  --info-bg:#EEF5FB;
+  --info-line:#C4D8EA;
+
+  --disabled-bg:#DEE3DE;
+  --disabled-ink:#4D5D55;
+
+  --focus:#0E6B57;
+  --focus-ring:0 0 0 3px rgba(23,96,77,.30);
+
+  /* 间距：4px 基准，8px 节奏 */
+  --space-1:4px;
+  --space-2:8px;
+  --space-3:12px;
+  --space-4:16px;
+  --space-5:20px;
+  --space-6:24px;
+  --space-7:28px;
+  --space-8:32px;
+  --space-10:40px;
+
+  /* 圆角 */
+  --radius-xs:6px;
+  --radius-sm:8px;
+  --radius-md:10px;
+  --radius-lg:12px;
+  --radius-xl:16px;
+  --radius-2xl:22px;
+  --radius-full:999px;
+
+  /* 字号 */
+  --text-display:24px;
+  --text-title:15px;
+  --text-section:13.5px;
+  --text-body:13px;
+  --text-meta:12px;
+  --text-micro:11.5px;
+
+  /* 阴影与动效 */
+  --shadow-dialog:0 32px 80px -16px rgba(8,26,19,.45),0 8px 24px rgba(8,26,19,.16);
+  --shadow-card:0 1px 2px rgba(16,38,29,.05);
+  --shadow-fab:0 6px 18px rgba(8,26,19,.22),0 1px 3px rgba(8,26,19,.16);
+  --ease:cubic-bezier(.2,.7,.2,1);
+  --dur-fast:120ms;
+  --dur:180ms;
+  --dur-slow:280ms;
+}
+
+:host {
+  all: initial;
+  display: block;
+  position: relative;
+  z-index: 2147483647;
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--ink);
+  color-scheme: light;
+  isolation: isolate;
+  direction: ltr;
+  text-align: left;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+*, *::before, *::after { box-sizing: border-box; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+[hidden] { display: none !important; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.icon { width: 1em; height: 1em; display: inline-block; vertical-align: -.14em; flex: none; fill: currentColor; }
+
+/* 入口按钮：保留宿主页右下角位置，降低存在感、强化可识别性 */
+.launch-fab{
+  position:fixed;right:24px;bottom:104px;z-index:2147483646;
+  display:inline-flex;align-items:center;gap:8px;
+  height:42px;padding:0 16px 0 14px;
+  border:1px solid rgba(255,255,255,.16);border-radius:var(--radius-full);
+  background:var(--brand);color:var(--on-brand);
+  font-size:13.5px;font-weight:650;letter-spacing:.01em;
+  box-shadow:var(--shadow-fab);
+  transition:background var(--dur-fast),box-shadow var(--dur),transform var(--dur-fast);
+}
+.launch-fab:hover{background:var(--brand-hover);box-shadow:0 10px 24px rgba(8,26,19,.26)}
+.launch-fab:active{transform:translateY(1px);background:var(--brand-active)}
+.launch-fab:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+.launch-fab .icon{font-size:17px}
+
+/* ============================================================
+   对话框外壳
+   ============================================================ */
+.back{
+  position:fixed;inset:0;z-index:2147483647;
+  display:flex;align-items:center;justify-content:center;
+  padding:16px;background:rgba(9,20,16,.56);
+  -webkit-backdrop-filter:blur(2.5px);backdrop-filter:blur(2.5px);
+}
+.dialog{
+  width:min(960px,100%);height:min(800px,100%);
+  display:flex;flex-direction:column;overflow:hidden;
+  background:var(--paper);border:1px solid rgba(255,255,255,.6);
+  border-radius:var(--radius-2xl);box-shadow:var(--shadow-dialog);
+  animation:dialog-in var(--dur-slow) var(--ease);
+}
+@keyframes dialog-in{from{opacity:0;transform:translateY(10px) scale(.992)}to{opacity:1;transform:none}}
+.dialog-head{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:16px;
+  padding:22px 28px 18px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,#FCFBF8 0%,var(--paper) 100%);
+}
+.head-copy{min-width:0}
+.eyebrow{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:var(--text-micro);font-weight:650;letter-spacing:.05em;color:var(--brand);
+}
+.eyebrow .icon{font-size:14px}
+.dialog h2{
+  margin:6px 0 4px;font-size:var(--text-display);line-height:1.3;
+  font-weight:680;letter-spacing:-.015em;color:var(--ink);
+}
+.session-title{
+  margin:0;display:flex;align-items:center;gap:8px;min-width:0;
+  font-size:12.5px;line-height:20px;color:var(--ink-2);
+}
+.session-label{
+  flex:none;font-size:11px;font-weight:600;color:var(--ink-3);
+  padding:0 6px;height:20px;display:inline-flex;align-items:center;
+  border:1px solid var(--line-2);border-radius:5px;background:var(--surface);
+}
+.session-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dialog-body{flex:1;min-height:0;padding:18px 28px 24px}
+.workspace{
+  display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;
+  height:100%;min-height:0;
+}
+.main{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}
+
+/* ============================================================
+   范围切换（分段单选）
+   ============================================================ */
+.scope-fieldset{border:0;padding:0;margin:0;min-width:0}
+.segmented{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
+  padding:4px;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-lg);
+}
+.seg{position:relative;display:block;cursor:pointer}
+.seg input{
+  position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;
+}
+.seg > span{
+  display:flex;align-items:center;justify-content:center;gap:6px;
+  height:36px;padding:0 6px;border-radius:9px;
+  font-size:var(--text-section);font-weight:620;color:var(--ink-2);white-space:nowrap;
+  transition:background var(--dur-fast),color var(--dur-fast),box-shadow var(--dur-fast);
+}
+.seg > span .icon{font-size:15px;opacity:.8}
+.seg:hover input:not(:disabled) + span{background:rgba(255,255,255,.6);color:var(--ink)}
+.seg input:checked + span{
+  background:var(--surface);color:var(--brand);
+  box-shadow:0 1px 2px rgba(16,38,29,.10),0 0 0 1px rgba(16,38,29,.05);
+}
+.seg input:focus-visible + span{outline:2px solid var(--focus);outline-offset:2px}
+.seg input:disabled{cursor:not-allowed}
+.seg input:disabled + span{opacity:.55}
+.scope-hint{margin:7px 2px 0;font-size:12.5px;line-height:19px;color:var(--ink-3);min-height:19px}
+
+/* ============================================================
+   提示条 / 状态卡（历史加载、导出反馈）
+   ============================================================ */
+.history-region{display:flex;flex-direction:column;gap:8px;outline:none}
+.notice{
+  display:flex;align-items:flex-start;gap:10px;
+  padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);
+  background:var(--surface);font-size:12.5px;line-height:19px;
+}
+.notice > .icon,.notice > .spinner{margin-top:2px;font-size:16px}
+.notice-body{min-width:0;flex:1}
+.notice-title{font-size:13px;font-weight:650;line-height:20px;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.notice-desc{color:var(--ink-2);margin-top:1px}
+.notice-desc strong{font-weight:650;color:inherit}
+.notice-hint{color:var(--ink-3);font-size:12px;margin-top:3px}
+.notice-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px}
+.notice--loading{background:var(--surface);border-color:var(--line)}
+.notice--success{background:var(--brand-soft);border-color:var(--brand-soft-2)}
+.notice--success .notice-title{color:#104535}
+.notice--success .notice-desc{color:#2C5547}
+.notice--warn{background:var(--amber-bg);border-color:var(--amber-line)}
+.notice--warn .notice-title,.notice--warn > .icon{color:var(--amber-ink)}
+.notice--warn .notice-desc{color:#6A4317}
+.notice--error{background:var(--danger-bg);border-color:var(--danger-line)}
+.notice--error .notice-title,.notice--error > .icon{color:var(--danger-ink)}
+.notice--error .notice-desc{color:#78312A}
+.notice--info{background:var(--info-bg);border-color:var(--info-line)}
+.notice--info .notice-title,.notice--info > .icon{color:var(--info-ink)}
+.notice--info .notice-desc{color:#2E4C68}
+.lost-note{
+  display:flex;align-items:flex-start;gap:6px;margin-top:6px;padding-top:6px;
+  border-top:1px dashed rgba(122,66,7,.3);color:var(--amber-ink);font-weight:550;
+}
+.lost-note .icon{margin-top:2px;font-size:14px}
+
+.spinner{
+  display:inline-block;width:15px;height:15px;flex:none;border-radius:50%;
+  border:2px solid var(--brand-soft-2);border-top-color:var(--brand);
+  animation:spin .8s linear infinite;
+}
+.spinner--on-brand{border-color:rgba(255,255,255,.35);border-top-color:#fff}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ============================================================
+   列表工具栏与消息列表
+   ============================================================ */
+.list-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:28px;padding:0 2px}
+.toolbar-left{display:flex;align-items:baseline;gap:8px;min-width:0}
+.list-title{font-size:13px;font-weight:650;color:var(--ink);white-space:nowrap}
+.list-count{font-size:12px;color:var(--ink-3);white-space:nowrap}
+.toolbar-right{display:flex;align-items:center;gap:2px;flex-wrap:wrap;justify-content:flex-end}
+.toolbar-hint{font-size:12px;color:var(--ink-3)}
+.link-btn{
+  display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;
+  border:1px solid transparent;border-radius:7px;background:transparent;
+  font-size:12.5px;font-weight:620;color:var(--brand);white-space:nowrap;
+  transition:background var(--dur-fast),color var(--dur-fast);
+}
+.link-btn .icon{font-size:15px}
+.link-btn:hover:not(:disabled){background:var(--brand-soft)}
+.link-btn:active:not(:disabled){background:var(--brand-soft-2)}
+.link-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.link-btn:disabled{color:#66776D;opacity:.8}
+
+.message-scroll{
+  flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+  margin:0 -8px;padding:2px 8px 6px;scrollbar-gutter:stable;
+  outline:none;scrollbar-width:thin;scrollbar-color:#C9D2CB transparent;
+}
+.message-scroll::-webkit-scrollbar{width:8px}
+.message-scroll::-webkit-scrollbar-thumb{background:#C9D2CB;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+.message-list{display:flex;flex-direction:column;gap:8px}
+
+.round{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-lg);
+  padding:8px 8px 4px;box-shadow:var(--shadow-card);
+  transition:border-color var(--dur-fast),box-shadow var(--dur-fast);
+}
+.round:hover{border-color:var(--line-2)}
+.round.has-selection{border-color:var(--brand-soft-2)}
+.round-head{display:flex;align-items:center;gap:4px;padding:0 4px 4px;min-height:26px}
+.round-check{margin-left:-2px}
+.round-index{font-size:12px;font-weight:650;color:var(--ink-2);letter-spacing:.01em}
+.round-rule{flex:1;height:1px;background:var(--line);margin:0 4px}
+.round-count{font-size:11.5px;color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.round-body{display:flex;flex-direction:column}
+.msg-row{
+  display:flex;align-items:flex-start;gap:8px;
+  min-height:44px;padding:7px 6px;border-radius:var(--radius-sm);
+  transition:background var(--dur-fast);
+}
+.msg-row + .msg-row{box-shadow:inset 0 1px 0 #F0EEE6}
+label.msg-row{cursor:pointer}
+label.msg-row:hover{background:#F7F6F1}
+label.msg-row.is-selected{background:#F1F7F3}
+label.msg-row:active{background:var(--brand-soft)}
+.msg-row .role{
+  flex:none;display:inline-flex;align-items:center;justify-content:center;
+  height:22px;min-width:38px;padding:0 7px;margin-top:0;
+  border-radius:6px;font-size:11.5px;font-weight:650;line-height:1;
+}
+.role--user{background:#F1EEE6;color:#5A5341;border:1px solid #E6E1D3}
+.role--assistant{background:var(--brand-soft);color:#15513F;border:1px solid var(--brand-soft-2)}
+.snippet{
+  flex:1;min-width:0;margin:0;font-size:13px;line-height:20px;color:var(--ink-2);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  overflow-wrap:anywhere;
+}
+.msg-row.is-selected .snippet{color:var(--ink)}
+
+/* 自定义复选框：视觉 18px，命中区 28px，整行可点 */
+.check{
+  position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;
+  width:28px;height:28px;margin:-4px -3px -4px -4px;cursor:pointer;
+}
+.check input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.check .box{
+  width:18px;height:18px;border:1.5px solid #8FA198;border-radius:5px;background:var(--surface);
+  display:grid;place-items:center;color:#fff;
+  transition:background var(--dur-fast),border-color var(--dur-fast),box-shadow var(--dur-fast);
+}
+.check:hover input:not(:disabled) + .box{border-color:var(--brand);box-shadow:0 0 0 3px rgba(23,96,77,.10)}
+.check input:checked + .box,.check input:indeterminate + .box{background:var(--brand);border-color:var(--brand)}
+.check input:checked + .box::after{
+  content:"";width:9px;height:5px;border-left:2px solid #fff;border-bottom:2px solid #fff;
+  transform:rotate(-45deg) translate(1px,-1px);
+}
+.check input:indeterminate + .box::after{content:"";width:9px;height:2px;border-radius:2px;background:#fff}
+.check input:focus-visible + .box{outline:2px solid var(--focus);outline-offset:2px}
+.check input:disabled + .box{opacity:.5;background:var(--surface-2)}
+.check input:disabled:checked + .box,.check input:disabled:indeterminate + .box{background:#6F8E80;border-color:#6F8E80;opacity:.8}
+.check input:disabled ~ *{cursor:not-allowed}
+
+/* 空状态 */
+.empty-state{
+  min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:28px 20px 36px;gap:6px;
+}
+.empty-icon{
+  width:56px;height:56px;border-radius:18px;display:grid;place-items:center;
+  background:var(--brand-soft);color:var(--brand);font-size:28px;margin-bottom:6px;
+  box-shadow:inset 0 0 0 1px var(--brand-soft-2);
+}
+.empty-state h3{margin:0;font-size:15px;font-weight:650;color:var(--ink)}
+.empty-state p{margin:0;max-width:280px;font-size:12.5px;line-height:20px;color:var(--ink-2)}
+.empty-state .btn{margin-top:10px}
+
+/* ============================================================
+   右侧：摘要、格式、反馈与主操作
+   ============================================================ */
+.rail{
+  display:flex;flex-direction:column;gap:16px;min-height:0;height:100%;
+  padding:16px;overflow-y:auto;overscroll-behavior:contain;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-xl);
+  box-shadow:var(--shadow-card);scrollbar-width:thin;scrollbar-color:#C9D2CB transparent;
+}
+.rail > *{flex:none}
+.rail-label{
+  font-size:11.5px;font-weight:680;letter-spacing:.06em;color:var(--ink-3);
+  display:block;padding:0;
+}
+.summary-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
+.badge{
+  display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;
+  border-radius:var(--radius-full);font-size:11.5px;font-weight:650;line-height:1;white-space:nowrap;
+  border:1px solid transparent;
+}
+.badge .icon{font-size:12px}
+.badge--partial{background:var(--amber-bg);border-color:var(--amber-line);color:var(--amber-ink)}
+.badge--visible{background:var(--brand-soft);border-color:var(--brand-soft-2);color:#15513F}
+.badge--muted{background:var(--surface-2);border-color:var(--line);color:var(--ink-3)}
+.counts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 10px}
+.count{
+  display:flex;align-items:baseline;gap:5px;padding:9px 11px;
+  background:var(--surface-2);border-radius:var(--radius-md);min-width:0;
+}
+.count-num{
+  font-size:26px;line-height:32px;font-weight:680;letter-spacing:-.03em;color:var(--ink);
+  font-variant-numeric:tabular-nums;
+}
+.count-label{font-size:12px;color:var(--ink-2);white-space:nowrap}
+.summary-note{margin:0;font-size:12.5px;line-height:19px;color:var(--ink-2)}
+.filename-row{
+  display:flex;flex-direction:column;gap:3px;margin-top:10px;padding-top:10px;
+  border-top:1px dashed var(--line);
+}
+.filename-label{font-size:11px;font-weight:600;color:var(--ink-3);letter-spacing:.02em}
+.filename-code{
+  display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-family:var(--font-mono);font-size:11px;line-height:17px;color:var(--ink-2);
+}
+
+.format-fieldset{border:0;padding:0;margin:0;min-width:0}
+.format-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.format-card{
+  position:relative;display:flex;flex-direction:column;gap:5px;min-height:76px;
+  padding:10px 10px 9px;background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius-md);cursor:pointer;
+  transition:border-color var(--dur-fast),background var(--dur-fast),box-shadow var(--dur-fast);
+}
+.format-card input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.format-card:hover{border-color:var(--line-strong);background:#FCFBF8}
+.fc-top{display:flex;align-items:center;gap:6px;padding-right:16px;min-width:0}
+.fc-icon{font-size:17px;color:var(--ink-2);display:inline-flex}
+.fc-title{font-size:12.5px;font-weight:650;line-height:18px;color:var(--ink);white-space:nowrap}
+.fc-desc{font-size:11.5px;line-height:16px;color:var(--ink-3)}
+.fc-check{
+  position:absolute;top:9px;right:8px;width:15px;height:15px;border-radius:50%;
+  display:none;place-items:center;background:var(--brand);color:#fff;font-size:11px;
+}
+.format-card.is-selected{background:var(--brand-soft);border-color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}
+.format-card.is-selected .fc-icon{color:var(--brand)}
+.format-card.is-selected .fc-desc{color:#2C5547}
+.format-card.is-selected .fc-check{display:grid}
+.format-card input:focus-visible ~ .fc-check{outline:2px solid var(--focus);outline-offset:2px}
+.format-card:has(input:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+.format-card:has(input:disabled){cursor:not-allowed;opacity:.55}
+.format-card:has(input:disabled):hover{border-color:var(--line);background:var(--surface)}
+.format-card.is-selected:has(input:disabled):hover{background:var(--brand-soft);border-color:var(--brand)}
+
+.rail-feedback{display:flex;flex-direction:column;gap:8px}
+.rail-feedback:empty{display:none}
+/* 导出进行中与结果态：右栏聚焦当前状态，隐藏已完成选择的摘要细节与格式选择 */
+.rail.is-result,.rail.is-error{gap:12px}
+.rail.is-result .summary-note,.rail.is-result .filename-row,
+.rail.is-error .summary-note,.rail.is-error .filename-row{display:none}
+.rail.is-result .counts,.rail.is-error .counts{margin-bottom:0}
+.rail.is-result .format-fieldset,.rail.is-error .format-fieldset{display:none}
+.status-card{
+  border:1px solid var(--line);border-radius:var(--radius-lg);padding:12px;
+  background:var(--surface);font-size:12.5px;line-height:19px;
+}
+.status-head{display:flex;align-items:flex-start;gap:9px}
+.status-head > .icon,.status-head > .spinner{margin-top:2px;font-size:16px}
+.status-head-copy{min-width:0;flex:1}
+.status-title{font-size:13px;font-weight:650;line-height:20px;color:var(--ink)}
+.status-sub{font-size:11.5px;line-height:17px;color:var(--ink-3);margin-top:1px}
+.status-step{margin-left:auto;font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:2px}
+.status-text{margin:7px 0 0;font-size:12.5px;line-height:19px;color:var(--ink-2)}
+.status-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+.status-icon{
+  width:26px;height:26px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:17px;
+}
+.status-icon--success{background:var(--brand);color:#fff}
+.status-icon--info{background:var(--info-bg);color:var(--info-ink);box-shadow:inset 0 0 0 1px var(--info-line)}
+.status-icon--error{background:var(--danger-bg);color:var(--danger-ink);box-shadow:inset 0 0 0 1px var(--danger-line)}
+
+.status-card--progress{background:#F6FAF8;border-color:var(--brand-soft-2)}
+.status-card--success{background:var(--brand-soft);border-color:var(--brand-soft-2)}
+.status-card--success .status-title{color:#104535}
+.status-card--success .status-text{color:#2C5547}
+.status-card--info{background:var(--info-bg);border-color:var(--info-line)}
+.status-card--info .status-title{color:var(--info-ink)}
+.status-card--info .status-text{color:#2E4C68}
+.status-card--error{background:var(--danger-bg);border-color:var(--danger-line)}
+.status-card--error .status-title{color:var(--danger-ink)}
+.status-card--error .status-text{color:#78312A}
+.progress{
+  height:6px;border-radius:var(--radius-full);background:#DCEAE3;overflow:hidden;margin-top:10px;
+}
+.progress > span{
+  display:block;height:100%;border-radius:inherit;background:var(--brand);
+  transition:width 420ms var(--ease);
+}
+.progress-meta{display:flex;justify-content:space-between;margin-top:5px;font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.file-chip{
+  display:flex;align-items:center;gap:7px;margin-top:9px;padding:8px 9px;
+  background:rgba(255,255,255,.72);border:1px solid rgba(23,96,77,.16);border-radius:var(--radius-sm);
+  font-family:var(--font-mono);font-size:11px;line-height:16px;color:#1E4639;min-width:0;
+}
+.file-chip .icon{font-size:15px;flex:none}
+.file-chip span{overflow-wrap:anywhere;min-width:0}
+.print-steps{margin:9px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}
+.print-steps li{display:flex;gap:7px;font-size:12.5px;line-height:19px;color:#2E4C68}
+.print-steps b{
+  flex:none;width:17px;height:17px;margin-top:1px;border-radius:50%;background:#fff;
+  display:inline-grid;place-items:center;font-size:10.5px;font-weight:680;color:var(--info-ink);
+  box-shadow:inset 0 0 0 1px var(--info-line);
+}
+.status-text--warn{color:#6A4317;font-weight:550}
+
+/* 主操作区 */
+.cta-area{margin-top:auto;padding-top:2px;display:flex;flex-direction:column;gap:8px}
+.cta-reason{
+  display:flex;align-items:flex-start;gap:6px;margin:0;padding:8px 10px;
+  border-radius:var(--radius-sm);background:var(--surface-2);color:var(--ink-2);
+  font-size:12px;line-height:18px;
+}
+.cta-reason .icon{font-size:14px;margin-top:2px;color:var(--ink-3)}
+.cta-reason--warn{background:var(--amber-bg);color:var(--amber-ink);border:1px solid var(--amber-line)}
+.cta-reason--warn .icon{color:var(--amber-ink)}
+.cta-helper{margin:0;text-align:center;font-size:11.5px;line-height:17px;color:var(--ink-3)}
+.cta-helper strong{font-weight:650;color:var(--ink-2)}
+.cta-stack{display:flex;flex-direction:column;gap:6px}
+
+.btn{
+  appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  height:38px;padding:0 14px;border:1px solid transparent;border-radius:var(--radius-md);
+  font-size:13px;font-weight:640;line-height:1;white-space:nowrap;
+  transition:background var(--dur-fast),border-color var(--dur-fast),box-shadow var(--dur-fast),transform var(--dur-fast),color var(--dur-fast);
+}
+.btn .icon{font-size:16px}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.btn-primary{
+  background:var(--brand);color:var(--on-brand);
+  box-shadow:0 1px 2px rgba(8,40,29,.26),inset 0 1px 0 rgba(255,255,255,.12);
+}
+.btn-primary:hover:not(:disabled){background:var(--brand-hover)}
+.btn-primary:active:not(:disabled){background:var(--brand-active)}
+.btn-primary:disabled{background:var(--disabled-bg);color:var(--disabled-ink);box-shadow:none;border-color:transparent}
+.btn-secondary{background:var(--surface);color:var(--ink);border-color:var(--line-2)}
+.btn-secondary:hover:not(:disabled){background:var(--surface-2);border-color:var(--line-strong)}
+.btn-secondary:active:not(:disabled){background:var(--surface-3)}
+.btn-soft{background:var(--brand-soft);color:#114838;border-color:var(--brand-soft-2)}
+.btn-soft:hover:not(:disabled){background:var(--brand-soft-2)}
+.btn-amber{background:var(--amber-solid);color:#fff;box-shadow:0 1px 2px rgba(64,32,3,.2)}
+.btn-amber:hover:not(:disabled){background:var(--amber-solid-hover)}
+.btn-ghost{background:transparent;color:var(--brand);border-color:transparent}
+.btn-ghost:hover:not(:disabled){background:var(--brand-soft)}
+.btn-ghost:active:not(:disabled){background:var(--brand-soft-2)}
+.btn-lg{height:46px;width:100%;font-size:14px;border-radius:var(--radius-lg)}
+.btn-sm{height:31px;padding:0 10px;font-size:12px;border-radius:var(--radius-sm);gap:5px}
+.btn-sm .icon{font-size:14px}
+.btn:disabled{cursor:not-allowed}
+.btn-secondary:disabled,.btn-soft:disabled,.btn-ghost:disabled,.btn-amber:disabled{
+  background:var(--surface-2);color:#5C6C64;border-color:var(--line);box-shadow:none;opacity:.85;
+}
+.btn-row{display:flex;align-items:center;gap:8px}
+.btn-row > .btn-primary{flex:1}
+.icon-btn{
+  flex:none;width:40px;height:40px;display:grid;place-items:center;padding:0;
+  border:1px solid transparent;border-radius:var(--radius-md);background:transparent;color:var(--ink-2);
+  transition:background var(--dur-fast),color var(--dur-fast),transform var(--dur-fast);
+}
+.icon-btn .icon{font-size:19px}
+.icon-btn:hover{background:var(--surface-2);color:var(--ink)}
+.icon-btn:active{transform:translateY(1px);background:var(--surface-3)}
+.icon-btn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* 轻量提示（重试等） */
+.toast{
+  position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:100;
+  background:#13261F;color:#F1F7F4;border-radius:var(--radius-full);
+  padding:8px 14px;font-size:12.5px;box-shadow:0 8px 24px rgba(0,0,0,.24);
+  animation:toast-in var(--dur) var(--ease);
+}
+@keyframes toast-in{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translate(-50%,0)}}
+
+/* 矮视口（如 1024×768）压缩纵向节奏，保证主操作始终在右栏首屏内 */
+@media (max-height:780px) and (min-width:861px){
+  .dialog-head{padding:16px 28px 12px}
+  .dialog h2{font-size:22px;margin:4px 0 2px}
+  .dialog-body{padding:14px 28px 18px}
+  .rail{gap:12px;padding:14px}
+  .counts{margin:8px 0}
+  .count{padding:7px 10px}
+  .count-num{font-size:23px;line-height:28px}
+  .summary-note{font-size:12px;line-height:18px}
+  .filename-row{margin-top:8px;padding-top:8px}
+  .format-grid{gap:6px;margin-top:6px}
+  .format-card{min-height:70px;padding:8px 10px}
+  .btn-lg{height:44px}
+}
+@media (max-width:860px){
+  .back{padding:8px 0 0;align-items:flex-end}
+  .dialog{width:100%;height:calc(100% - 8px);border-radius:20px 20px 0 0;border-bottom:0}
+  .dialog-head{padding:16px 18px 12px}
+  .eyebrow{font-size:11px}
+  .dialog h2{font-size:21px;margin:4px 0 2px}
+  .dialog-body{padding:12px 16px 0;overflow:hidden}
+  .workspace{display:flex;flex-direction:column;gap:10px}
+  .main{flex:1;gap:9px}
+  .seg > span{height:36px;font-size:13px}
+  .scope-hint{font-size:12px;margin-top:6px}
+  .message-scroll{margin:0 -6px;padding:2px 6px 6px}
+  .rail{
+    flex:none;height:auto;margin:0 -16px;padding:10px 16px 14px;gap:8px;
+    border-radius:16px 16px 0 0;border-left:0;border-right:0;border-bottom:0;
+    box-shadow:0 -8px 22px rgba(8,26,19,.09);overflow:visible;
+  }
+  .rail .summary-card{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .summary-top{order:2;min-height:0}
+  .rail .rail-label{display:none}
+  .counts{order:1;display:flex;gap:6px;margin:0;flex:1}
+  .count{padding:4px 10px;gap:4px;border-radius:8px;flex:1;justify-content:center}
+  .count-num{font-size:19px;line-height:26px}
+  .count-label{font-size:11.5px}
+  .summary-note,.filename-row{display:none}
+  .format-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:6px}
+  .format-card{
+    flex-direction:row;align-items:center;justify-content:center;gap:5px;
+    min-height:38px;padding:0 4px;border-radius:9px;
+  }
+  .fc-top{gap:4px;padding-right:0}
+  .fc-icon{font-size:15px}
+  .fc-title{font-size:12px}
+  .fc-desc,.fc-check{display:none!important}
+  .format-fieldset .rail-label{display:block;font-size:11px}
+  .status-card{padding:10px}
+  .cta-helper{display:none}
+  .cta-area{gap:6px}
+  .btn-lg{height:44px}
+  .status-card--success .status-text,.status-card--info .status-text{font-size:12px}
+  .status-card--info .print-steps{display:none}
+  .launch-fab{right:16px;bottom:86px}
+}
+@media (max-width:380px){
+  .seg > span{font-size:12.5px;gap:4px}
+  .seg > span .icon{display:none}
+  .dialog h2{font-size:20px}
+  .count{padding:4px 6px}
+}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{
+    animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important;
+  }
+  .spinner{border-color:var(--brand-soft-2);border-top-color:var(--brand);border-right-color:var(--brand)}
+  .spinner--on-brand{border-color:rgba(255,255,255,.4);border-right-color:#fff;border-top-color:#fff}
+}
+
+/* Product integration: never change the host document or its scrolling. */
+.back { overflow: hidden; }
+.dialog { min-width: 0; min-height: 0; max-height: 100%; }
+.dialog-head, .scope-fieldset, .history-region, .list-toolbar { flex-shrink: 0; }
+.list-toolbar, .toolbar-left, .btn-row { flex-wrap: wrap; }
+.head-copy, .dialog-body, .workspace, .rail, .summary-card, .summary-top { min-width: 0; }
+.notice-body, .status-head-copy, .cta-reason { overflow-wrap: anywhere; }
+.toolbar-left { row-gap: 2px; }
+.message-scroll { overflow-x: hidden; }
+.round, .msg-row { min-width: 0; }
+.message-item { display: flex; align-items: flex-start; min-width: 0; }
+.message-item > .msg-row { flex: 1; }
+.message-item + .message-item { box-shadow: inset 0 1px 0 var(--surface-2); }
+.snippet.is-expanded { display: block; -webkit-line-clamp: unset; }
+.snippet-toggle {
+  flex: none; align-self: flex-start; width: 36px; min-height: 36px; padding: 4px 2px;
+  border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--brand); font-size: var(--text-micro); cursor: pointer;
+}
+.snippet-toggle:hover:not(:disabled) { background: var(--brand-soft); }
+.snippet-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.snippet-toggle:disabled { color: var(--disabled-ink); cursor: not-allowed; }
+@media (pointer: coarse) { .snippet-toggle { width: 44px; min-height: 44px; } }
+.check input:disabled, .format-card input:disabled { cursor: not-allowed; }
+.toast { max-width: calc(100% - 32px); text-align: center; overflow-wrap: anywhere; }
+@media (max-width: 860px) {
+  .rail { padding-bottom: max(14px, env(safe-area-inset-bottom, 0px)); }
+  .launch-fab { right: max(16px, env(safe-area-inset-right, 0px)); }
+}
+/* Short phones: scroll the review area, not the primary action. Scope/history
+   remain reachable above the list while the export rail stays in the viewport. */
+@media (max-width: 860px) and (min-height: 360px) and (max-height: 740px) {
+  .dialog-head { padding: 12px 16px 10px; }
+  .main { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+  .message-scroll { flex: none; max-height: none; overflow: visible; }
+}
+@media (max-width: 860px) and (min-height: 360px) and (max-height: 559px) {
+  .dialog-head { padding: 8px 16px; align-items: center; }
+  .dialog h2 { font-size: 19px; margin: 0; }
+  .dialog-head .eyebrow, .dialog-head .session-title { display: none; }
+  .dialog-body { padding-top: 8px; }
+  .icon-btn { height: 32px; }
+  .rail { gap: 6px; padding-top: 6px; padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
+  .status-card { padding: 8px; }
+}
+/* Extremely short landscape: scroll the complete work area rather than clipping
+   a pending-history warning or a success card taller than the available space. */
+@media (max-height: 359px) {
+  .dialog-body { overflow-y: auto; overscroll-behavior: contain; }
+  .workspace { height: auto; min-height: 100%; }
+  .main { flex: none; min-height: 0; }
+  .message-scroll { flex: none; min-height: 120px; max-height: 24vh; max-height: 24dvh; }
+  .rail { height: auto; overflow: visible; }
+}
+`;
+  const el = (tag, text = "", className = "") => {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = className;
+    return node;
+  };
+  function button(text, click, className = "btn btn-secondary btn-sm", glyph) {
+    const node = el("button", text, className);
+    node.type = "button";
+    if (glyph) node.prepend(icon(glyph));
+    node.addEventListener("click", click);
+    return node;
+  }
+  const formats = [
+    { value: "MD", label: "Markdown", hint: "继续编辑整理", glyph: "file-text" },
+    { value: "HTML", label: "HTML", hint: "保留排版样式", glyph: "file-code" },
+    {
+      value: "PNG",
+      label: "PNG 长图",
+      hint: "分享长图，较慢",
+      glyph: "file-png"
+    },
+    { value: "PDF", label: "PDF", hint: "打印预览中另存", glyph: "file-pdf" }
+  ];
+  function spinner() {
+    const node = el("span", "", "spinner");
+    node.setAttribute("aria-hidden", "true");
+    return node;
+  }
+  function notice(tone, title, description, actions = []) {
+    const node = el("div", "", `notice notice--${tone}`);
+    const body = el("div", "", "notice-body");
+    node.setAttribute(
+      "role",
+      tone === "error" || tone === "warn" ? "alert" : "status"
+    );
+    node.append(
+      tone === "loading" ? spinner() : icon(
+        tone === "success" ? "check-circle" : tone === "info" ? "info" : "warning-circle"
+      ),
+      body
+    );
+    body.append(
+      el("div", title, "notice-title"),
+      el("div", description, "notice-desc")
+    );
+    if (actions.length) {
+      const row = el("div", "", "notice-actions");
+      row.append(...actions);
+      body.append(row);
+    }
+    return node;
+  }
+  function createView(close, onMode, onFormat) {
+    const back = el("div", "", "back");
+    const pane = el("section", "", "pane dialog");
+    pane.setAttribute("role", "dialog");
+    pane.setAttribute("aria-modal", "true");
+    pane.setAttribute("aria-labelledby", "export-title");
+    pane.setAttribute("aria-describedby", "export-session");
+    pane.id = "export-dialog";
+    pane.tabIndex = -1;
+    back.append(pane);
+    const head = el("header", "", "dialog-head");
+    const copy = el("div", "", "head-copy");
+    const eyebrow = el("div", "本地生成 · 内容不会上传", "eyebrow");
+    eyebrow.prepend(icon("shield-check"));
+    const title = el("h2", "导出当前会话");
+    title.id = "export-title";
+    const session = el("p", "", "session-title");
+    session.id = "export-session";
+    const sessionName = el("span", "", "session-name");
+    session.append(el("span", "会话", "session-label"), sessionName);
+    copy.append(eyebrow, title, session);
+    const closeButton = button("", close, "icon-btn", "x");
+    closeButton.setAttribute("aria-label", "关闭导出窗口");
+    closeButton.dataset.focusKey = "close";
+    head.append(copy, closeButton);
+    const body = el("div", "", "dialog-body");
+    const workspace = el("div", "", "workspace");
+    const main = el("div", "", "main");
+    const scope2 = el("fieldset", "", "scope-fieldset");
+    scope2.append(el("legend", "导出范围", "sr-only"));
+    const segmented = el("div", "", "segmented");
+    const modes = /* @__PURE__ */ new Map();
+    const choices = [
+      ["whole", "整段会话", "stack"],
+      ["select", "选择问答", "list-checks"],
+      ["answers", "仅选回答", "chat-dots"]
+    ];
+    for (const [value, text, glyph] of choices) {
+      const label = el("label", "", "seg");
+      const radio = el("input");
+      radio.type = "radio";
+      radio.name = "scope";
+      radio.value = value;
+      radio.dataset.focusKey = `scope-${value}`;
+      radio.setAttribute("aria-describedby", "export-scope-hint");
+      radio.addEventListener("change", () => {
+        if (radio.checked) onMode(value);
+      });
+      const caption = el("span", text);
+      caption.prepend(icon(glyph));
+      label.append(radio, caption);
+      segmented.append(label);
+      modes.set(value, radio);
+    }
+    const scopeHint = el("p", "", "scope-hint");
+    scopeHint.id = "export-scope-hint";
+    scope2.append(segmented, scopeHint);
+    const historyRegion = el("div", "", "history-region");
+    const toolbar = el("div", "", "list-toolbar");
+    const toolbarLeft = el("div", "", "toolbar-left");
+    const listCount = el("span", "", "list-count");
+    toolbarLeft.append(el("span", "会话内容", "list-title"), listCount);
+    const toolbarRight = el("div", "", "toolbar-right");
+    toolbar.append(toolbarLeft, toolbarRight);
+    const list = el("div", "", "list message-scroll");
+    list.tabIndex = 0;
+    list.setAttribute("role", "region");
+    list.setAttribute("aria-label", "可导出的会话内容");
+    const messages = el("div", "", "message-list");
+    list.append(messages);
+    main.append(scope2, historyRegion, toolbar, list);
+    const rail = el("aside", "", "rail");
+    rail.setAttribute("aria-label", "导出摘要与操作");
+    const summary = el("section", "", "summary-card");
+    const summaryTop = el("div", "", "summary-top");
+    const badge = el("span", "", "badge");
+    summaryTop.append(el("span", "导出摘要", "rail-label"), badge);
+    const counts = el("div", "", "counts");
+    const q = el("span", "0", "count-num");
+    const a = el("span", "0", "count-num");
+    for (const [number, label] of [
+      [q, "个问题"],
+      [a, "个回答"]
+    ]) {
+      const count = el("div", "", "count");
+      count.append(number, el("span", label, "count-label"));
+      counts.append(count);
+    }
+    const summaryNote = el("p", "", "summary-note");
+    const filenameRow = el("div", "", "filename-row");
+    const filenameLabel = el("span", "", "filename-label");
+    const filename = el("code", "", "filename-code");
+    filenameRow.append(filenameLabel, filename);
+    summary.append(summaryTop, counts, summaryNote, filenameRow);
+    const formatFieldset = el("fieldset", "", "format-fieldset");
+    formatFieldset.append(el("legend", "文件格式", "rail-label"));
+    const grid = el("div", "", "format-grid");
+    const formatInputs = /* @__PURE__ */ new Map();
+    for (const f of formats) {
+      const card = el("label", "", "format-card");
+      const radio = el("input");
+      radio.type = "radio";
+      radio.name = "format";
+      radio.value = f.value;
+      radio.dataset.focusKey = `format-${f.value}`;
+      radio.addEventListener("change", () => {
+        if (radio.checked) onFormat(f.value);
+      });
+      const top = el("span", "", "fc-top");
+      const mark = el("span", "", "fc-icon");
+      mark.append(icon(f.glyph));
+      top.append(mark, el("span", f.label, "fc-title"));
+      const check = el("span", "", "fc-check");
+      check.append(icon("check"));
+      card.append(radio, top, el("span", f.hint, "fc-desc"), check);
+      grid.append(card);
+      formatInputs.set(f.value, radio);
+    }
+    formatFieldset.append(grid);
+    const feedback = el("div", "", "rail-feedback");
+    const cta = el("div", "", "cta-area");
+    const reason = el("p", "", "cta-reason");
+    reason.id = "export-reason";
+    const run = button("导出为 MD", () => {
+    }, "btn btn-primary btn-lg primary");
+    run.dataset.focusKey = "export";
+    const secondary = el("div", "", "cta-stack");
+    const helper = el("p", "", "cta-helper");
+    helper.id = "export-helper";
+    run.setAttribute("aria-describedby", `${reason.id} ${helper.id}`);
+    cta.append(reason, run, secondary, helper);
+    rail.append(summary, formatFieldset, feedback, cta);
+    workspace.append(main, rail);
+    body.append(workspace);
+    const live = el("div", "", "sr-only");
+    live.setAttribute("aria-live", "polite");
+    live.setAttribute("aria-atomic", "true");
+    pane.append(head, body, live);
+    return {
+      back,
+      pane,
+      closeButton,
+      sessionName,
+      modes,
+      scopeHint,
+      historyRegion,
+      toolbarRight,
+      listCount,
+      list,
+      messages,
+      rail,
+      badge,
+      q,
+      a,
+      summaryNote,
+      filenameLabel,
+      filename,
+      formatInputs,
+      formatFieldset,
+      feedback,
+      reason,
+      run,
+      secondary,
+      helper,
+      live
+    };
+  }
   const doc = document;
-  let host, root, activeModal = null, ctl, closeActive = null, activeUrl;
-  const E = (tag, txt = "", cls = "") => {
-    const e = doc.createElement(tag);
-    if (txt) e.textContent = txt;
-    if (cls) e.className = cls;
-    return e;
-  };
-  const button = (txt, fn, cls = "") => {
-    const e = E("button", txt, cls);
-    e.type = "button";
-    e.addEventListener("click", fn);
-    return e;
-  };
-  const sheet = ":host{all:initial;font:14px/1.45 system-ui,sans-serif;color:#142231}*{box-sizing:border-box}button,select{font:inherit;border:1px solid #aebdcc;border-radius:8px;background:#fff;color:#152336;padding:7px 10px;cursor:pointer}button:disabled,select:disabled{opacity:.5;cursor:default}.primary,.launch{background:#17604d;color:#fff;border:0}.launch{position:fixed;right:20px;bottom:115px;z-index:2147483645;box-shadow:0 2px 8px #0004}.back{position:fixed;inset:0;background:#0006;z-index:2147483646;display:grid;place-items:center}.pane{background:#fff;max-height:90vh;width:min(760px,95vw);padding:18px;border-radius:14px;display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto;gap:12px;box-shadow:0 12px 42px #0003}.line{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.list{overflow:auto;min-height:0;border:1px solid #d6e0e9;border-radius:8px}.round{padding:9px 10px;border-bottom:1px solid #e6edf2}.round:last-child{border-bottom:0}.row{display:flex;gap:8px;padding:4px 0}.snippet{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:95%}.status{color:#385269}.warning{color:#8e4312}h2{font-size:21px;margin:0 auto 0 0}.num{font-weight:bold}.foot{display:grid;gap:5px}.empty{padding:12px}";
+  let host;
+  let root;
+  let ctl;
+  let activeUrl;
+  let closeActive = null;
+  let refreshActive = null;
   function mount() {
     if (!host && doc.body) {
-      host = E("div");
+      host = el("div");
       host.dataset.localChatExport = "";
       root = host.attachShadow({ mode: "open" });
-      const css = E("style", sheet);
-      root.append(css);
-      ctl = button("导出会话", open, "launch");
+      root.append(el("style", sheet));
+      ctl = button("导出会话", open, "launch launch-fab", "download-simple");
+      ctl.setAttribute("aria-haspopup", "dialog");
+      ctl.setAttribute("aria-controls", "export-dialog");
       root.append(ctl);
       doc.body.append(host);
     }
-    if (activeModal && activeUrl !== state()) closeActive?.();
+    if (closeActive && activeUrl !== state()) closeActive();
+    else refreshActive?.();
     if (ctl) ctl.hidden = !route();
   }
   function open() {
-    if (!route() || activeModal || !root) return;
+    if (!route() || closeActive || !root) return;
     const shadow = root;
-    const url = state(), controller = new AbortController(), signal = controller.signal;
-    let ms = collect(), domSnapshot = ms, mode = "whole", selected = /* @__PURE__ */ new Set(), closed = false, busy = false, bulkAnswers = false;
-    const prior = doc.activeElement;
+    const url = state();
+    const lifetime = new AbortController();
+    let ms = collect();
+    let domSnapshot = ms;
+    let mode = "whole";
+    let selected = /* @__PURE__ */ new Set();
+    const expandedMessages = /* @__PURE__ */ new Set();
+    let bulkAnswers = false;
+    let closed = false;
+    let format = "MD";
+    let apiRoot = null;
+    let uncertain = false;
+    let history = { kind: "idle" };
+    let result = { kind: "idle" };
+    let historyTask = null;
+    let pending = null;
+    let exportTask = null;
+    let isStreaming = streaming();
+    let pageProblem = "";
+    let historyKey = "";
+    let feedbackKey = "";
+    let announceTimer;
+    const prior = doc.activeElement instanceof HTMLElement && doc.activeElement !== host && doc.activeElement !== doc.body && doc.activeElement !== doc.documentElement ? doc.activeElement : ctl;
+    const background = [...doc.body.children].filter(
+      (node) => node instanceof HTMLElement && node !== host
+    ).map((node) => ({ node, inert: node.inert }));
+    for (const { node } of background) node.inert = true;
+    const priorOverflow = doc.body.style.overflow;
+    doc.body.style.overflow = "hidden";
+    const v = createView(
+      close,
+      (next) => {
+        if (busy()) return;
+        mode = next;
+        if (mode === "answers") selected = answerSelection(ms, selected);
+        resetResult();
+        render(true);
+        announce(
+          `已切换为${v.modes.get(next)?.parentElement?.textContent || ""}，已选 ${currentScope().questions} 个问题、${currentScope().answers} 个回答。`
+        );
+      },
+      (next) => {
+        if (busy()) return;
+        format = next;
+        resetResult();
+        render();
+        announce(`已选择 ${formatLabel(next)} 格式。`);
+      }
+    );
+    shadow.append(v.back);
     activeUrl = url;
     closeActive = close;
-    const back = E("div", "", "back"), pane = E("section", "", "pane");
-    back.append(pane);
-    shadow.append(back);
-    activeModal = back;
-    pane.setAttribute("role", "dialog");
-    pane.setAttribute("aria-modal", "true");
-    pane.setAttribute("aria-label", "导出 ChatGPT 当前会话");
-    const top = E("div", "", "line"), head = E("h2", "导出当前会话");
-    top.append(head, button("关闭", close));
-    const controls = E("div", "", "line"), modes = E("select");
-    modes.setAttribute("aria-label", "导出范围");
-    for (const [v, t] of Object.entries(scopeLabels)) {
-      const e = E("option", t);
-      e.value = v;
-      modes.append(e);
-    }
-    let loading = null, pending = null, uncertain = false;
-    const load = button("加载历史", () => {
-      if (loading) cancelHistory();
-      else void loadEarlier();
-    }), useHistory = button("确认使用未核实的历史", () => {
-      if (pending) applyHistory(pending, true);
-    }), all = button("选择已加载的全部回答", () => {
-      selected = answerSelection(ms);
-      bulkAnswers = true;
-      render();
-    });
-    const clear = button("清空选择", () => {
-      selected.clear();
-      bulkAnswers = false;
-      render();
-    });
-    controls.append(modes, load, useHistory, all, clear);
-    const msg = E("div", "", "status"), list = E("div", "", "list"), foot = E("div", "", "foot"), selection = E("div", "", "num");
-    const actions = E("div", "", "line"), format = E("select");
-    format.setAttribute("aria-label", "文件格式");
-    for (const f of ["MD", "HTML", "PNG", "PDF"]) {
-      const o = E("option", f);
-      o.value = f;
-      format.append(o);
-    }
-    const run = button("导出", doExport, "primary"), feedback = E("div", "", "status");
-    feedback.setAttribute("aria-live", "polite");
-    actions.append(format, run);
-    foot.append(selection, actions, feedback);
-    pane.append(top, controls, msg, list, foot);
-    let apiRoot = null;
-    const checkPage = () => {
-      throwIfAborted(signal);
-      if (closed || !route() || state() !== url)
-        throw Error("已取消，或当前会话已切换。请重新打开导出。");
-      if (streaming()) throw Error("回答仍在生成。请等待结束后重试。");
-      const now = collect();
-      assertVisibleSubset(domSnapshot, now);
-      return now;
+    refreshActive = refreshPage;
+    const focusKey = (key) => {
+      const node = [
+        ...v.pane.querySelectorAll("[data-focus-key]")
+      ].find(
+        (node2) => node2.dataset.focusKey === key && !node2.hasAttribute("disabled") && !node2.closest("[hidden]")
+      );
+      node?.focus({ preventScroll: true });
     };
-    const check = () => {
-      const now = checkPage();
-      if (apiRoot) {
-        if (capture?.current() !== apiRoot)
-          throw Error("会话数据已刷新，请重新打开导出。");
-        if (verifyBranch(ms, now) === "uncertain" && !uncertain)
-          throw Error("可见消息不足，请重新打开导出。");
-      }
-    };
-    function close() {
-      closed = true;
-      cancelHistory();
-      controller.abort(new Error("已取消导出。"));
-      activeModal = null;
-      closeActive = null;
-      back.remove();
-      if (prior instanceof HTMLElement) prior.focus();
+    function announce(text) {
+      clearTimeout(announceTimer);
+      v.live.textContent = "";
+      announceTimer = setTimeout(() => {
+        if (!closed) v.live.textContent = text;
+      }, 50);
     }
-    pane.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        close();
-      }
-      if (e.key === "Tab") {
-        const xs = [
-          ...pane.querySelectorAll("button,select,input")
-        ].filter((x) => !x.disabled && x.getClientRects().length);
-        if (e.shiftKey && shadow.activeElement === xs[0]) {
-          e.preventDefault();
-          xs.at(-1)?.focus();
-        } else if (!e.shiftKey && shadow.activeElement === xs.at(-1)) {
-          e.preventDefault();
-          xs[0]?.focus();
-        }
-      }
-    });
-    modes.addEventListener("change", () => {
-      if (!Object.hasOwn(scopeLabels, modes.value)) return;
-      mode = modes.value;
-      if (mode === "answers") selected = answerSelection(ms, selected);
-      render();
-    });
-    format.addEventListener("change", update);
-    function sessionTitle() {
-      const fromPage = conversationTitle();
-      const fromApi = apiRoot?.root.title || capture?.current()?.root.title || "";
-      const firstUser = ms.find((m) => m.role === "user");
-      const fromMessage = firstUser ? plain(firstUser.content).replace(/\s+/g, " ").trim() : "";
-      return fromPage || fromApi || fromMessage || "";
+    function busy() {
+      return exportTask !== null;
+    }
+    function resetResult() {
+      if (!busy()) result = { kind: "idle" };
+    }
+    function formatLabel(f = format) {
+      return formats.find((item) => item.value === f).label;
     }
     function currentScope() {
       return exportScope({
@@ -2221,120 +3147,719 @@
         bulkAnswers,
         historyApplied: !!apiRoot,
         conversationTitle: sessionTitle(),
-        busy,
-        printPreview: format.value === "PDF"
+        busy: busy(),
+        printPreview: format === "PDF"
       });
     }
-    function update() {
-      const scope2 = currentScope();
-      selection.textContent = "已选 " + scope2.questions + " 个问题、" + scope2.answers + " 个回答 · " + (apiRoot ? uncertain ? "历史分支未核实" : "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") + " · 不含附件原件";
-      run.disabled = !scope2.prepare;
-      format.disabled = busy;
-      modes.disabled = busy;
-      load.hidden = !!apiRoot;
-      load.disabled = busy;
-      load.textContent = loading ? "取消加载" : "重试加载历史";
-      useHistory.hidden = !pending;
-      run.textContent = scope2.action;
-      all.hidden = mode !== "answers";
-      all.disabled = busy;
-      clear.hidden = mode === "whole";
-      clear.disabled = busy;
+    function sessionTitle() {
+      return conversationTitle() || apiRoot?.root.title || capture?.current()?.root.title || plain(ms.find((m) => m.role === "user")?.content || { text: "" }).replace(/\s+/g, " ").trim();
     }
-    function render() {
-      const y = list.scrollTop, rounds = [];
-      list.replaceChildren();
+    function checkPage() {
+      throwIfAborted(lifetime.signal);
+      if (closed || !route() || state() !== url)
+        throw Error("当前会话已切换，请重新打开导出。");
+      if (streaming()) throw Error("回答仍在生成。请等待结束后重试。");
+      const now = collect();
+      try {
+        assertVisibleSubset(domSnapshot, now);
+      } catch (error) {
+        if (domSnapshot.length) pageProblem = errorText(error);
+        throw error;
+      }
+      return now;
+    }
+    function check() {
+      const now = checkPage();
+      if (!apiRoot) return;
+      try {
+        if (capture?.current() !== apiRoot)
+          throw Error("会话数据已刷新，请重新打开导出。");
+        if (verifyBranch(ms, now) === "uncertain" && !uncertain)
+          throw Error("可见消息不足，请重新打开导出。");
+      } catch (error) {
+        pageProblem = errorText(error);
+        throw error;
+      }
+    }
+    function close() {
+      if (closed) return;
+      closed = true;
+      stopHistory();
+      exportTask?.abort(new Error("已取消导出。"));
+      lifetime.abort();
+      clearTimeout(announceTimer);
+      doc.removeEventListener("focusin", keepFocus, true);
+      for (const { node, inert } of background) node.inert = inert;
+      if (doc.body.style.overflow === "hidden")
+        doc.body.style.overflow = priorOverflow;
+      v.back.remove();
+      closeActive = refreshActive = null;
+      if (prior?.isConnected) prior.focus();
+      else ctl?.focus();
+    }
+    function keepFocus(event) {
+      if (!closed && !event.composedPath().includes(v.pane))
+        v.closeButton.focus();
+    }
+    doc.addEventListener("focusin", keepFocus, true);
+    v.pane.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      } else if (event.key === "Tab") {
+        const nodes = [
+          ...v.pane.querySelectorAll("button,input,[tabindex='0']")
+        ].filter(
+          (node) => !node.hasAttribute("disabled") && node.getClientRects().length && !(node instanceof HTMLInputElement && node.type === "radio" && !node.checked)
+        );
+        const first = nodes[0], last = nodes.at(-1), active = shadow.activeElement;
+        if (event.shiftKey && (active === first || !v.pane.contains(active))) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && (active === last || !v.pane.contains(active))) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }
+    });
+    v.run.addEventListener("click", () => {
+      if (result.kind === "success" || result.kind === "print") close();
+      else void doExport();
+    });
+    function contextualButton(text, fn, key, glyph, style2) {
+      const node = button(text, fn, style2 || "btn btn-secondary btn-sm", glyph);
+      node.dataset.focusKey = key;
+      node.disabled = busy();
+      return node;
+    }
+    function renderHistory() {
+      const gap = pagemeta(ms).gap;
+      const key = JSON.stringify([
+        history,
+        isStreaming,
+        pageProblem,
+        gap,
+        busy(),
+        uncertain,
+        ms.length
+      ]);
+      if (key === historyKey) return;
+      historyKey = key;
+      v.historyRegion.replaceChildren();
+      if (gap)
+        v.historyRegion.append(
+          notice(
+            "warn",
+            "可见轮次编号不连续",
+            "页面可能没有展示全部轮次，导出前请核对最早一轮和已选条数。"
+          )
+        );
+      if (pageProblem) {
+        v.historyRegion.append(
+          notice("warn", "页面内容已变化，请重新读取", pageProblem, [
+            contextualButton(
+              "重新读取页面",
+              rescanPage,
+              "rescan",
+              "arrow-clockwise"
+            )
+          ])
+        );
+      }
+      if (isStreaming) {
+        v.historyRegion.append(
+          notice(
+            "warn",
+            "回答仍在生成中",
+            "请等当前回答生成结束后再导出，避免保存不完整的内容。",
+            [
+              contextualButton(
+                "重新检查",
+                () => refreshPage(true),
+                "recheck",
+                "arrow-clockwise"
+              )
+            ]
+          )
+        );
+      }
+      let card = null;
+      switch (history.kind) {
+        case "loading":
+          card = notice(
+            "loading",
+            "正在补充更早的记录…",
+            history.page ? `正在加载第 ${history.page} 页；完成并核验后更新列表。你可以先勾选，也可以直接导出当前记录。` : "正在等待当前会话请求。你可以先勾选，也可以直接导出当前记录。",
+            [
+              contextualButton(
+                "取消加载",
+                () => {
+                  stopHistory();
+                  history = { kind: "cancelled", forExport: false };
+                  render();
+                },
+                "history-cancel",
+                void 0,
+                "btn btn-ghost btn-sm"
+              )
+            ]
+          );
+          break;
+        case "failed":
+          card = notice("error", "历史加载失败", history.message, [
+            contextualButton(
+              "重试加载",
+              () => void loadEarlier(),
+              "history-retry",
+              "arrow-clockwise"
+            )
+          ]);
+          card.querySelector(".notice-body")?.append(
+            el(
+              "div",
+              "不加载历史，也可以继续导出当前网页记录。",
+              "notice-hint"
+            )
+          );
+          break;
+        case "pending":
+          card = notice(
+            "warn",
+            "无法核实当前分支",
+            "可靠消息不足 2 条，无法确认历史记录与当前分支一致。采用后可能替换网页内容，无法匹配的选择不会保留。",
+            [
+              contextualButton(
+                "采用未核实的历史",
+                () => {
+                  if (pending) applyHistory(pending, true);
+                },
+                "history-accept",
+                void 0,
+                "btn btn-amber btn-sm"
+              ),
+              contextualButton(
+                "保留网页记录",
+                () => {
+                  stopHistory();
+                  history = { kind: "dismissed" };
+                  render();
+                },
+                "history-reject"
+              )
+            ]
+          );
+          card.querySelector(".notice-body")?.append(
+            el(
+              "div",
+              "不采用历史，也可以直接导出当前网页记录。",
+              "notice-hint"
+            )
+          );
+          break;
+        case "cancelled":
+          card = notice(
+            "info",
+            history.forExport ? "已停止加载历史" : "已取消加载，保留网页记录",
+            history.forExport ? "本次导出只包含当前已加载的内容，历史记录未补充。" : "当前列表只含网页消息，仍可继续选择或导出。",
+            [
+              contextualButton(
+                "继续加载",
+                () => void loadEarlier(),
+                "history-retry",
+                "arrow-clockwise",
+                "btn btn-ghost btn-sm"
+              )
+            ]
+          );
+          break;
+        case "dismissed":
+          card = notice(
+            "info",
+            "已保留网页记录",
+            "未采用历史记录，当前列表只含网页消息。",
+            [
+              contextualButton(
+                "重新加载",
+                () => void loadEarlier(),
+                "history-retry",
+                "arrow-clockwise",
+                "btn btn-ghost btn-sm"
+              )
+            ]
+          );
+          break;
+        case "applied":
+          card = notice(
+            "success",
+            `已采用${uncertain ? "未核实的历史" : "历史记录"} · 共 ${ms.length} 条`,
+            uncertain ? "历史与当前分支的一致性未核实，导出将标记为部分记录。" : "历史完整性及分支未独立核实，导出将标记为部分记录。"
+          );
+          if (history.lost) {
+            const lost = el("div", "", "lost-note");
+            lost.append(
+              icon("warning-circle"),
+              el(
+                "span",
+                `有 ${history.lost} 条选择无法可靠匹配，已取消勾选，请重新核对并选择。`
+              )
+            );
+            card.querySelector(".notice-body")?.append(lost);
+          }
+          break;
+      }
+      if (card) {
+        if (isStreaming || pageProblem) {
+          for (const control of card.querySelectorAll("button"))
+            control.disabled = true;
+        }
+        v.historyRegion.append(card);
+      }
+    }
+    function renderToolbar() {
+      const count = mode === "whole" ? ms.length : ms.filter((m) => eligible(mode, m)).length;
+      v.listCount.textContent = `${mode === "whole" ? "已加载" : "显示"} ${count} 条`;
+      v.toolbarRight.replaceChildren();
+      if (mode === "whole")
+        v.toolbarRight.append(
+          el("span", "全部已加载消息都会导出", "toolbar-hint")
+        );
+      else {
+        if (mode === "answers") {
+          const all = contextualButton(
+            "全选已加载回答",
+            () => {
+              selected = answerSelection(ms);
+              bulkAnswers = true;
+              resetResult();
+              render(true);
+              announceCounts();
+            },
+            "select-all",
+            "list-checks",
+            "link-btn"
+          );
+          const ids = [...answerSelection(ms)];
+          all.disabled = busy() || !ids.length || ids.every((id) => selected.has(id));
+          v.toolbarRight.append(all);
+        } else
+          v.toolbarRight.append(el("span", "可逐条或按轮勾选", "toolbar-hint"));
+        const clear = contextualButton(
+          "清空选择",
+          () => {
+            selected.clear();
+            bulkAnswers = false;
+            resetResult();
+            render(true);
+            announceCounts();
+          },
+          "clear",
+          void 0,
+          "link-btn"
+        );
+        clear.disabled = busy() || !selected.size;
+        v.toolbarRight.append(clear);
+      }
+    }
+    function announceCounts() {
+      const scope2 = currentScope();
+      announce(
+        `已选 ${scope2.questions} 个问题、${scope2.answers} 个回答${scope2.partial ? "，将保存为部分记录" : ""}。`
+      );
+    }
+    function renderList() {
+      const y = v.list.scrollTop;
+      v.messages.replaceChildren();
+      const rounds = [];
       for (let i = 0; i < ms.length; i++) {
         if (ms[i].role === "user" || !rounds.length) rounds.push([]);
         rounds.at(-1).push(i);
       }
-      if (!rounds.length)
-        list.append(
-          E(
-            "div",
-            "未识别到会话消息。可等待页面加载后重试；不会生成空文件。",
-            "empty"
+      if (!rounds.length) {
+        const empty = el("div", "", "empty-state");
+        const glyph = el("div", "", "empty-icon");
+        glyph.append(icon("file-text"));
+        empty.append(
+          glyph,
+          el("h3", "还没有可导出的消息"),
+          el("p", "页面里还没有识别到对话。等页面加载完成后，重新读取一次。"),
+          contextualButton(
+            "重新读取页面",
+            rescanPage,
+            "empty-reload",
+            "arrow-clockwise"
           )
         );
-      const changed = () => {
-        bulkAnswers = false;
-        update();
-      };
-      function checkbox(initial, change, label) {
-        const c = E("input");
-        c.type = "checkbox";
-        c.checked = initial;
-        c.disabled = busy;
-        c.setAttribute("aria-label", label);
-        c.addEventListener("change", () => change(c.checked));
-        return c;
+        v.messages.append(empty);
       }
-      for (const [j, g] of rounds.entries()) {
-        const ids = g.filter((i) => eligible(mode, ms[i]));
+      function checkbox(checked, text, key, change) {
+        const wrap = el("span", "", "check");
+        const input = el("input");
+        input.type = "checkbox";
+        input.checked = checked;
+        input.disabled = busy();
+        input.dataset.focusKey = key;
+        input.setAttribute("aria-label", text);
+        input.addEventListener("change", () => {
+          if (!busy()) change(input.checked);
+        });
+        wrap.append(input, el("span", "", "box"));
+        return { wrap, input };
+      }
+      for (const [j, group] of rounds.entries()) {
+        const ids = group.filter((i) => eligible(mode, ms[i]));
         if (!ids.length) continue;
-        const card = E("div", "", "round"), title = E("label", "", "line");
+        const card = el("section", "", "round");
+        card.setAttribute("aria-label", `第 ${j + 1} 轮`);
+        const head = el("div", "", "round-head");
+        let roundCheck;
         if (mode === "select" && ids.length > 1) {
-          const b = checkbox(
-            ids.every((i) => selected.has(i)),
-            (v) => {
-              ids.forEach((i) => v ? selected.add(i) : selected.delete(i));
-              changed();
-              render();
-            },
-            "选择第 " + (j + 1) + " 轮"
+          const label = el("label");
+          const box = checkbox(
+            false,
+            `选择第 ${j + 1} 轮的全部消息`,
+            `round-${j}`,
+            (checked) => {
+              ids.forEach(
+                (i) => checked ? selected.add(i) : selected.delete(i)
+              );
+              bulkAnswers = false;
+              resetResult();
+              render(true);
+              announceCounts();
+            }
           );
-          b.indeterminate = ids.some((i) => selected.has(i)) && !b.checked;
-          title.append(b);
+          roundCheck = box.input;
+          label.append(box.wrap);
+          head.append(label);
         }
-        title.append(E("strong", "第 " + (j + 1) + " 轮"));
-        card.append(title);
+        head.append(
+          el("span", `第 ${j + 1} 轮`, "round-index"),
+          el("span", "", "round-rule"),
+          el("span", `${ids.length} 条`, "round-count")
+        );
+        const body = el("div", "", "round-body");
+        const syncRound = () => {
+          const n = ids.filter((i) => selected.has(i)).length;
+          card.classList.toggle("has-selection", mode !== "whole" && n > 0);
+          if (roundCheck) {
+            roundCheck.checked = n === ids.length;
+            roundCheck.indeterminate = n > 0 && n < ids.length;
+          }
+        };
         for (const i of ids) {
-          const m = ms[i], label = E("label", "", "row"), preview = plain(m.content).replace(/\s+/g, " ").trim().slice(0, 200) || "[无可预览文本]";
-          if (mode !== "whole")
-            label.append(
-              checkbox(
-                selected.has(i),
-                (v) => {
-                  v ? selected.add(i) : selected.delete(i);
-                  changed();
-                  if (mode === "select") {
-                    const group = title.querySelector("input");
-                    if (group) {
-                      group.checked = ids.every((k) => selected.has(k));
-                      group.indeterminate = ids.some((k) => selected.has(k)) && !group.checked;
-                    }
-                  }
-                },
-                "第 " + (j + 1) + " 轮" + labels[m.role]
-              )
+          const message = ms[i];
+          const row = el(mode === "whole" ? "div" : "label", "", "row msg-row");
+          row.classList.toggle(
+            "is-selected",
+            mode !== "whole" && selected.has(i)
+          );
+          if (mode !== "whole") {
+            const box = checkbox(
+              selected.has(i),
+              `第 ${j + 1} 轮${labels[message.role]}`,
+              `msg-${i}`,
+              (checked) => {
+                checked ? selected.add(i) : selected.delete(i);
+                bulkAnswers = false;
+                row.classList.toggle("is-selected", checked);
+                syncRound();
+                resetResult();
+                render();
+                announceCounts();
+              }
             );
-          label.append(E("span", labels[m.role] + "：" + preview, "snippet"));
-          card.append(label);
+            row.append(box.wrap);
+          }
+          const snippet = el(
+            "span",
+            plain(message.content).replace(/\s+/g, " ").trim() || "[无可预览文本]",
+            "snippet"
+          );
+          snippet.title = snippet.textContent || "";
+          snippet.id = `export-message-${i}`;
+          row.append(
+            el("span", labels[message.role], `role role--${message.role}`),
+            snippet
+          );
+          const item = el("div", "", "message-item");
+          item.append(row);
+          if ((snippet.textContent || "").length > 72) {
+            const expand = button(
+              "",
+              () => {
+                if (expandedMessages.has(message.id))
+                  expandedMessages.delete(message.id);
+                else expandedMessages.add(message.id);
+                syncExpansion();
+              },
+              "snippet-toggle"
+            );
+            expand.dataset.focusKey = `preview-${i}`;
+            expand.setAttribute("aria-controls", snippet.id);
+            expand.disabled = busy();
+            const syncExpansion = () => {
+              const expanded = expandedMessages.has(message.id);
+              snippet.classList.toggle("is-expanded", expanded);
+              expand.textContent = expanded ? "收起" : "全文";
+              expand.setAttribute(
+                "aria-label",
+                `${expanded ? "收起" : "展开"}第 ${j + 1} 轮${labels[message.role]}全文`
+              );
+              expand.setAttribute("aria-expanded", String(expanded));
+            };
+            syncExpansion();
+            item.append(expand);
+          }
+          body.append(item);
         }
-        list.append(card);
+        syncRound();
+        card.append(head, body);
+        v.messages.append(card);
       }
-      const meta = pagemeta(ms);
-      msg.textContent = "当前识别 " + ms.length + " 条。" + (meta.gap ? "可见轮次编号不连续。" : "") + "网页无法独立核实历史是否完整；整段和全选回答将直接另存为部分记录。";
-      list.scrollTop = y;
-      update();
+      v.list.scrollTop = y;
     }
-    function cancelHistory() {
-      loading?.abort();
-      loading = null;
-      pending = null;
-      if (!closed) {
-        feedback.textContent = "已取消加载，保留网页记录。";
-        update();
+    function renderSummary() {
+      const scope2 = currentScope();
+      const count = scope2.questions + scope2.answers;
+      v.q.textContent = String(scope2.questions);
+      v.a.textContent = String(scope2.answers);
+      v.sessionName.textContent = scope2.title;
+      v.sessionName.title = scope2.title;
+      v.badge.className = `badge badge--${!ms.length ? "muted" : scope2.partial ? "partial" : "visible"}`;
+      v.badge.replaceChildren(
+        icon(
+          !ms.length ? "info" : scope2.partial ? "warning-circle" : "shield-check"
+        ),
+        doc.createTextNode(
+          !ms.length ? "无可导出内容" : scope2.partial ? "部分记录" : "当前可见选段"
+        )
+      );
+      v.summaryNote.textContent = !ms.length ? "页面里还没有识别到对话。" : scope2.partial ? bulkAnswers ? "全选只包含点击时已加载的回答，之后加载的历史不会自动追加。" : apiRoot ? "已采用历史记录，历史完整性及分支未独立核实。" : "包含当前已加载的全部消息，历史完整性及分支未独立核实。" : "仅包含当前勾选且网页已展示的内容。";
+      v.filenameLabel.textContent = format === "PDF" ? "打印标题预览" : "文件名预览";
+      v.filename.textContent = count ? scope2.filename(/* @__PURE__ */ new Date()) + (format === "PDF" ? "" : `.${format.toLowerCase()}`) : "—";
+      v.filename.title = (v.filename.textContent || "") + (format === "PDF" ? "；PDF 保存名以浏览器为准。" : "");
+    }
+    function statusCard(tone, title) {
+      const card = el("div", "", `status-card status-card--${tone}`);
+      card.setAttribute("role", tone === "error" ? "alert" : "status");
+      const head = el("div", "", "status-head");
+      head.append(
+        tone === "progress" ? spinner() : icon(
+          tone === "success" ? "check-circle" : tone === "error" ? "warning-circle" : "printer"
+        ),
+        el("div", title, "status-title")
+      );
+      card.append(head);
+      return card;
+    }
+    function renderFeedback() {
+      const key = JSON.stringify(result);
+      if (key === feedbackKey) return;
+      feedbackKey = key;
+      v.feedback.replaceChildren();
+      if (result.kind === "idle") return;
+      if (result.kind === "cancelled") {
+        v.feedback.append(
+          notice("info", "已取消导出", "没有生成文件，当前选择已保留。")
+        );
+        return;
+      }
+      if (result.kind === "preparing" || result.kind === "rendering") {
+        const card = statusCard(
+          "progress",
+          result.kind === "rendering" ? "正在生成 PNG 长图" : "正在准备本地文件…"
+        );
+        if (result.kind === "rendering") {
+          const { current, total } = result;
+          card.querySelector(".status-head")?.append(el("span", `第 ${current} / ${total} 段`, "status-step"));
+          const progress = el("div", "", "progress");
+          progress.setAttribute("role", "progressbar");
+          progress.setAttribute("aria-label", "PNG 长图渲染进度");
+          progress.setAttribute("aria-valuemin", "0");
+          progress.setAttribute("aria-valuemax", String(total));
+          const completed = Math.max(0, current - 1);
+          progress.setAttribute("aria-valuenow", String(completed));
+          progress.setAttribute(
+            "aria-valuetext",
+            `正在处理第 ${current} 段，共 ${total} 段`
+          );
+          const fill = el("span");
+          fill.style.width = `${Math.round(completed / total * 100)}%`;
+          progress.append(fill);
+          const meta = el("div", "", "progress-meta");
+          meta.append(
+            el("span", `${Math.round(completed / total * 100)}% 已完成`),
+            el("span", "本地分段渲染")
+          );
+          card.append(progress, meta);
+        }
+        card.append(
+          el(
+            "p",
+            format === "PNG" ? "长图在本地分段渲染并拼接，请保持页面打开。" : `${formatLabel()} · 正在生成所选记录。`,
+            "status-text"
+          )
+        );
+        if (format === "PNG") {
+          const actions = el("div", "", "status-actions");
+          const cancel = button("取消导出", cancelExport);
+          cancel.dataset.focusKey = "cancel-export";
+          actions.append(cancel);
+          card.append(actions);
+        }
+        v.feedback.append(card);
+      } else if (result.kind === "failed") {
+        const card = statusCard("error", `${formatLabel()} 导出失败`);
+        card.append(el("p", result.message, "status-text"));
+        const actions = el("div", "", "status-actions");
+        if (pageProblem)
+          actions.append(
+            button("重新读取页面", rescanPage, void 0, "arrow-clockwise")
+          );
+        else
+          for (const next of ["HTML", "PDF"]) {
+            if (next === format) continue;
+            actions.append(
+              button(`改用 ${next}`, () => {
+                format = next;
+                resetResult();
+                render();
+                v.run.focus();
+              })
+            );
+          }
+        if (actions.childElementCount) card.append(actions);
+        v.feedback.append(card);
+      } else {
+        const { file } = result;
+        const isPrint = result.kind === "print";
+        const card = statusCard(
+          isPrint ? "info" : "success",
+          isPrint ? "已打开打印预览" : "已交给浏览器下载"
+        );
+        card.append(
+          el(
+            "div",
+            `${formatLabel(file.format)} · ${file.count} 条记录 · ${file.partial ? "部分记录" : "当前可见选段"}`,
+            "status-sub"
+          )
+        );
+        const chip = el("div", "", "file-chip");
+        chip.append(
+          icon(formats.find((f) => f.value === file.format).glyph),
+          el("span", file.name)
+        );
+        card.append(chip);
+        if (isPrint) {
+          const steps = el("ol", "", "print-steps");
+          for (const [i, text] of [
+            "在浏览器预览中选择「另存为 PDF」",
+            "选择保存位置并确认保存"
+          ].entries()) {
+            const step = el("li");
+            step.append(el("b", String(i + 1)), el("span", text));
+            steps.append(step);
+          }
+          card.append(
+            steps,
+            el(
+              "p",
+              "关闭预览不代表已保存；脚本无法检测你是否完成了保存。",
+              "status-text"
+            )
+          );
+        } else
+          card.append(
+            el(
+              "p",
+              "请在浏览器下载列表中查看。" + (file.partial ? "文件名带「-部分」，表示历史完整性及分支未经独立核实。" : ""),
+              "status-text"
+            )
+          );
+        v.feedback.append(card);
       }
     }
-    function failed(e) {
-      loading = null;
+    function renderActions() {
+      const scope2 = currentScope();
+      const done = result.kind === "success" || result.kind === "print";
+      const processing = busy();
+      v.rail.classList.toggle("is-result", processing || done);
+      v.rail.classList.toggle("is-error", result.kind === "failed");
+      v.formatFieldset.hidden = processing || done || result.kind === "failed";
+      for (const [value, input] of v.modes) {
+        input.checked = mode === value;
+        input.disabled = processing;
+      }
+      for (const [value, input] of v.formatInputs) {
+        input.checked = format === value;
+        input.disabled = processing;
+        input.parentElement?.classList.toggle("is-selected", input.checked);
+      }
+      v.scopeHint.textContent = mode === "whole" ? "导出当前已加载的全部问题与回答，将保存为部分记录。" : mode === "select" ? "按轮次或单条勾选；切到「仅选回答」会移除已选问题。" : "只勾选回答；全选只包含点击时已加载的回答。";
+      const reason = isStreaming ? "回答仍在生成，结束后再导出。" : pageProblem ? "页面内容已变化，请重新读取后再导出。" : !ms.length ? "没有可导出的消息。" : !(scope2.questions + scope2.answers) ? "至少选择 1 个问题或回答。" : "";
+      v.reason.hidden = !reason || done || processing;
+      v.reason.replaceChildren(icon("info"), el("span", reason));
+      v.reason.classList.toggle("cta-reason--warn", isStreaming || !!pageProblem);
+      const caption = done ? "完成" : processing ? format === "PNG" ? "正在生成 PNG 长图…" : "正在准备…" : result.kind === "failed" ? format === "PDF" ? "重试打开打印预览" : `重试导出 ${format}` : format === "PDF" ? "打开 PDF 打印预览" : `导出为 ${format}`;
+      v.run.replaceChildren(doc.createTextNode(caption));
+      if (!done)
+        v.run.prepend(
+          processing ? spinner() : icon(format === "PDF" ? "printer" : "download-simple")
+        );
+      v.run.disabled = !done && (!scope2.prepare || isStreaming || !!pageProblem);
+      v.run.setAttribute("aria-busy", String(processing));
+      v.closeButton.title = processing ? "关闭将取消当前导出" : "关闭导出窗口";
+      v.secondary.replaceChildren();
+      if (done) {
+        const again = button(
+          result.kind === "print" ? "再次打开打印预览" : "再导出一次",
+          () => {
+            const wasPrint = result.kind === "print";
+            result = { kind: "idle" };
+            render();
+            if (wasPrint) void doExport();
+            else {
+              v.run.focus();
+              announce("已返回导出设置，当前选择已保留。");
+            }
+          },
+          "btn btn-ghost"
+        );
+        again.dataset.focusKey = "again";
+        v.secondary.append(again);
+      }
+      v.helper.textContent = processing ? "关闭窗口也会取消导出；取消导出保留当前窗口内的选择。" : done ? "不含附件原件。" : !ms.length ? "不会生成空文件。" : history.kind === "loading" ? "现在导出会停止加载历史，只保存当前已加载的内容。" : scope2.partial ? "文件名与打印标题会带「-部分」，不含附件原件。" : "只保存当前可见的选段，不含附件原件。";
+    }
+    function render(list = false) {
+      if (closed) return;
+      const focused = shadow.activeElement;
+      const key = focused instanceof HTMLElement ? focused.dataset.focusKey : void 0;
+      if (list) renderList();
+      renderHistory();
+      renderToolbar();
+      renderSummary();
+      renderFeedback();
+      renderActions();
+      if (focused && !focused.isConnected) {
+        if (key) focusKey(key);
+        if (!v.pane.contains(shadow.activeElement))
+          v.modes.get(mode)?.focus({ preventScroll: true });
+      }
+    }
+    function stopHistory() {
+      historyTask?.abort();
+      historyTask = null;
       pending = null;
-      feedback.textContent = e instanceof Error ? e.message : String(e);
-      feedback.className = "warning";
-      update();
+    }
+    function historyFailed(error) {
+      historyTask = null;
+      pending = null;
+      history = { kind: "failed", message: errorText(error) };
+      render();
     }
     function applyHistory(candidate, confirmed) {
+      if (busy() || closed) return;
       try {
         const next = candidate.apply(selected, confirmed);
         const lost = selected.size - next.selected.size;
@@ -2342,23 +3867,26 @@
         selected = next.selected;
         apiRoot = next.root;
         uncertain = next.uncertain;
-        loading = null;
+        historyTask = null;
         pending = null;
         bulkAnswers = false;
-        feedback.className = lost || uncertain ? "warning" : "status";
-        feedback.textContent = `已加载 ${ms.length} 条记录，历史完整性未核实。` + (lost ? `${lost} 条选择无法可靠匹配，请重新选择。` : "");
-        render();
-      } catch (e) {
-        failed(e);
+        history = { kind: "applied", lost };
+        resetResult();
+        render(true);
+        announce(
+          `已采用历史记录，共 ${ms.length} 条。${lost ? `有 ${lost} 条选择无法匹配，请重新核对。` : ""}`
+        );
+      } catch (error) {
+        historyFailed(error);
       }
     }
     async function loadEarlier() {
-      if (busy || loading || !capture || apiRoot) return;
+      if (busy() || historyTask || !capture || apiRoot || closed || isStreaming || !ms.length || pageProblem)
+        return;
       const task = new AbortController();
-      loading = task;
-      feedback.className = "status";
-      feedback.textContent = "正在获取历史，可继续选择或导出网页记录。";
-      update();
+      historyTask = task;
+      history = { kind: "loading", page: 0 };
+      render();
       try {
         const candidate = await prepareHistory(
           capture,
@@ -2366,68 +3894,169 @@
           domSnapshot,
           task.signal,
           checkPage,
-          (n) => {
-            if (loading === task) feedback.textContent = `正在加载第 ${n} 页…`;
+          (page) => {
+            if (historyTask !== task || closed) return;
+            history = { kind: "loading", page };
+            render();
           }
         );
-        if (loading !== task) return;
+        if (historyTask !== task || closed) return;
         if (candidate.status === "uncertain") {
           pending = candidate;
-          feedback.className = "warning";
-          feedback.textContent = "可靠消息不足两条，无法核实分支。确认替换网页记录？无法匹配的选择不会保留。";
-          update();
+          history = { kind: "pending" };
+          render();
         } else applyHistory(candidate, false);
-      } catch (e) {
-        if (loading === task) failed(e);
+      } catch (error) {
+        if (historyTask === task && !closed) historyFailed(error);
       }
     }
+    function rescanPage() {
+      if (busy() || closed || state() !== url) return;
+      stopHistory();
+      const next = collect();
+      let moved;
+      try {
+        moved = preserveSelection(ms, next, selected);
+      } catch (error) {
+        pageProblem = errorText(error);
+        render();
+        return;
+      }
+      const lost = selected.size - moved.size;
+      ms = domSnapshot = next;
+      selected = moved;
+      apiRoot = null;
+      uncertain = false;
+      pageProblem = "";
+      isStreaming = streaming();
+      history = { kind: "idle" };
+      result = { kind: "idle" };
+      render(true);
+      announce(
+        `已重新读取 ${ms.length} 条消息。${lost ? `${lost} 条选择无法可靠匹配，请重新核对。` : ""}`
+      );
+      void loadEarlier();
+    }
+    function refreshPage(explicit = false) {
+      if (closed) return;
+      const next = streaming();
+      if (next === isStreaming) {
+        if (explicit)
+          announce(next ? "回答仍在生成，请稍候。" : "回答已结束，可以导出。");
+        return;
+      }
+      const wasStreaming = isStreaming;
+      isStreaming = next;
+      if (next) {
+        stopHistory();
+        if (history.kind === "loading" || history.kind === "pending")
+          history = { kind: "cancelled", forExport: false };
+      } else if (wasStreaming && !busy()) {
+        const anchors = domSnapshot.filter((m) => m.stableId);
+        try {
+          const now = collect();
+          if (anchors.length !== domSnapshot.length || !anchors.length)
+            throw Error("回答已结束，请重新读取页面后导出。");
+          assertApiBranch(now, anchors);
+          rescanPage();
+          return;
+        } catch (error) {
+          pageProblem = errorText(error);
+        }
+      }
+      render();
+    }
+    function cancelExport() {
+      const task = exportTask;
+      if (!task) return;
+      exportTask = null;
+      task.abort(new Error("已取消导出。"));
+      result = { kind: "cancelled" };
+      render(true);
+      v.run.focus();
+      announce("已取消导出，当前选择已保留。");
+    }
     async function doExport() {
-      const { prepare } = currentScope();
-      if (!prepare) return;
+      if (busy() || closed) return;
+      isStreaming = streaming();
+      const scope2 = currentScope();
+      if (!scope2.prepare || isStreaming || pageProblem) {
+        render();
+        return;
+      }
+      let task = null;
       try {
         check();
-        const f = format.value;
-        const { out, name } = prepare(/* @__PURE__ */ new Date());
-        if (loading) cancelHistory();
-        busy = true;
-        feedback.className = "status";
-        feedback.textContent = "正在准备本地文件…";
-        render();
+        const f = format;
+        const { out, name } = scope2.prepare(/* @__PURE__ */ new Date());
+        if (historyTask || pending) {
+          const wasLoading = history.kind === "loading";
+          stopHistory();
+          history = wasLoading ? { kind: "cancelled", forExport: true } : { kind: "dismissed" };
+        }
+        task = new AbortController();
+        exportTask = task;
+        const ownTask = task;
+        const taskCheck = () => {
+          throwIfAborted(ownTask.signal);
+          check();
+        };
+        result = { kind: "preparing" };
+        render(true);
+        const file = {
+          name: name + (f === "PDF" ? "" : `.${f.toLowerCase()}`),
+          format: f,
+          count: out.ms.length,
+          partial: scope2.partial
+        };
         if (f === "PDF") {
           print(out, name);
-          feedback.textContent = "请在打印预览选择「另存为 PDF」。关闭预览不代表已保存。";
+          result = { kind: "print", file };
         } else {
-          let file, ext = f.toLowerCase();
+          let blob;
           if (f === "MD")
-            file = new Blob([markdown(out)], {
+            blob = new Blob([markdown(out)], {
               type: "text/markdown;charset=utf-8"
             });
           else if (f === "HTML")
-            file = new Blob([htmlFile(out)], { type: "text/html;charset=utf-8" });
-          else {
-            file = await pngFile(out, check, signal, (i, n) => {
-              feedback.textContent = "正在生成 PNG 长图 " + i + "/" + n + " 段…";
-            });
-          }
-          check();
-          download(file, name + "." + ext);
-          feedback.textContent = "已交给浏览器下载。";
+            blob = new Blob([htmlFile(out)], { type: "text/html;charset=utf-8" });
+          else
+            blob = await pngFile(
+              out,
+              taskCheck,
+              ownTask.signal,
+              (current, total) => {
+                if (exportTask !== ownTask || closed) return;
+                result = { kind: "rendering", current, total };
+                render();
+                announce(`正在生成 PNG 长图，第 ${current} 段，共 ${total} 段。`);
+              }
+            );
+          if (exportTask !== task || closed) return;
+          taskCheck();
+          download(blob, file.name);
+          result = { kind: "success", file };
         }
-      } catch (e) {
-        if (!closed) {
-          feedback.textContent = e instanceof Error ? e.message : String(e);
-          feedback.className = "warning";
-        }
+        announce(
+          f === "PDF" ? "已打开打印预览，请在浏览器中另存为 PDF。" : "已交给浏览器下载，请在下载列表中查看。"
+        );
+      } catch (error) {
+        if (!closed && (!task || exportTask === task))
+          result = { kind: "failed", message: errorText(error) };
       } finally {
-        if (!closed) {
-          busy = false;
-          render();
+        if (!closed && (!task || exportTask === task)) {
+          exportTask = null;
+          render(true);
+          v.run.focus({ preventScroll: true });
         }
       }
     }
-    render();
-    modes.focus();
+    render(true);
+    v.modes.get(mode)?.focus();
     void loadEarlier();
+  }
+  function errorText(error) {
+    return error instanceof Error ? error.message : String(error);
   }
   const marker = /* @__PURE__ */ Symbol.for("local.chat-session-export.installed");
   const runtime = window;

@@ -1,31 +1,21 @@
+ChatGPT 单会话导出 0.4.0 — 验证记录
+日期：2026-12-23
 
-> chatgpt-session-export@0.3.0 check
-> npm run typecheck && npm run build && npm test
+npm run check
+- TypeScript: passed
+- Vite build: passed
+- Vitest: 10 test files passed; 116 tests passed
 
+可选浏览器检查：node scripts/verify-ui.mjs
+- Chromium，编译后的真实 userscript，合成会话与拦截 API（不访问真实用户数据）
+- HTML / MD 实际下载通过；PNG 真实 html2canvas 渲染与文件签名通过
+- PNG 取消后 iframe 移除、迟到 canvas 释放、不额外下载、新任务成功
+- 历史待确认/拒绝、403 失败与成功导出反馈共存、空态通过
+- PDF 实际打印页打开并核对标题；不代表已保存 PDF
+- 1440x900 / 1024x768 / 390x844 / 375x667 / 844x390：横向溢出均为 0，默认主按钮首屏可见
+- 独立截图评审：短屏主操作出屏问题修复后复核通过，无阻塞/主要布局问题
 
-> chatgpt-session-export@0.3.0 typecheck
-> tsc --noEmit
+可复现步骤、截图及未验证边界：
+design/export-dialog/implementation/README.md
 
-
-> chatgpt-session-export@0.3.0 build
-> vite build && node scripts/banner.mjs
-
-vite v7.3.1 building client environment for production...
-transforming...
-✓ 9 modules transformed.
-rendering chunks...
-computing gzip size...
-dist/ChatGPT-Session-Export.user.js  51.85 kB │ gzip: 16.58 kB
-✓ built in 215ms
-
-> chatgpt-session-export@0.3.0 test
-> vitest run
-
-
- RUN  v4.1.0
-
-
- Test Files  5 passed (5)
-      Tests  34 passed (34)
-   Start at  05:26:06
-    Duration  1.00s (transform 408ms, setup 0ms, import 1.01s, tests 434ms, environment 1.20s)
+尚未覆盖：真实已登录 ChatGPT 完整流程、极长会话实测、Safari/Firefox、读屏软件、系统 PDF 保存。

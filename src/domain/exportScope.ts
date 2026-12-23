@@ -78,10 +78,9 @@ export function exportScope(state: ScopeState) {
     : partial
       ? "导出部分记录"
       : "导出选段";
-  // Format the snapshot only on execution. No document can be obtained while blocked.
-  function prepare(date: Date): { out: ExportDocument; name: string } {
-    const label = partial ? "部分记录（历史完整性及分支未独立核实）" : "选段";
-    const meta = `${label} · ${records.length} 条 · ${date.toLocaleString("zh-CN", { hour12: false })}`;
+  // Preview and execution share naming, including sanitization and the partial marker.
+  // Naming alone never creates an export document or bypasses the readiness gate.
+  function filename(date: Date): string {
     const day = [
       date.getFullYear(),
       String(date.getMonth() + 1).padStart(2, "0"),
@@ -98,10 +97,18 @@ export function exportScope(state: ScopeState) {
         .slice(0, 80)
         .join("")
         .replace(/^-+|-+$/g, "") || "ChatGPT-会话";
-    const name = `${fileTitle}-${day}${partial ? "-部分" : ""}`;
+    return `${fileTitle}-${day}${partial ? "-部分" : ""}`;
+  }
+  // Format the snapshot only on execution. No document can be obtained while blocked.
+  function prepare(date: Date): { out: ExportDocument; name: string } {
+    const label = partial ? "部分记录（历史完整性及分支未独立核实）" : "选段";
+    const meta = `${label} · ${records.length} 条 · ${date.toLocaleString("zh-CN", { hour12: false })}`;
+    const name = filename(date);
     return { out: { title, meta, ms: records }, name };
   }
   return {
+    title,
+    filename,
     questions,
     answers,
     partial,

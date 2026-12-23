@@ -284,7 +284,10 @@ describe("document formats", () => {
   it("bundled userscript keeps metadata and formats", () => {
     const code = readFileSync("dist/ChatGPT-Session-Export.user.js", "utf8");
     expect(code.startsWith("// ==UserScript==")).toBe(true);
-    expect(code).toContain("@version      0.3.2");
+    const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+    expect(code).toContain(`@version      ${version}`);
+    expect(code).toContain("Copyright (c) 2023 Phosphor Icons");
+    expect(code).toContain("Permission is hereby granted");
     expect(code).toContain("另存为 PDF");
     expect(code).toContain("html2canvas");
   });

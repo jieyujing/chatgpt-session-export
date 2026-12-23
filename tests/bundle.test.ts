@@ -35,9 +35,13 @@ it("installs bundle on fixture, opens UI, selects answer, and hands MD to browse
       "[data-local-chat-export]",
     )!.shadowRoot!;
     (shadow.querySelector(".launch") as HTMLElement).click();
-    const modes = shadow.querySelector("select")!;
-    modes.value = "answers";
-    modes.dispatchEvent(new w.Event("change"));
+    const mode = (value: "whole" | "select" | "answers") =>
+      shadow
+        .querySelector<HTMLInputElement>(
+          `input[name="scope"][value="${value}"]`,
+        )!
+        .click();
+    mode("answers");
     (shadow.querySelector(".round input") as HTMLInputElement).click();
     const button = shadow.querySelector(".primary") as HTMLButtonElement;
     expect(button.disabled).toBe(false);
@@ -51,18 +55,27 @@ it("installs bundle on fixture, opens UI, selects answer, and hands MD to browse
       (click.mock.contexts[0] as HTMLAnchorElement).download,
     ).not.toContain("会话记录");
     expect(await blobs[0].text()).toContain("# 投屏功能只读分析");
+    expect(button.textContent?.trim()).toBe("完成");
+    [...shadow.querySelectorAll("button")]
+      .find((b) => b.textContent?.trim() === "再导出一次")!
+      .click();
+    (shadow.querySelector(".row input") as HTMLInputElement).click();
     const all = [...shadow.querySelectorAll("button")].find(
-      (b) => b.textContent === "选择已加载的全部回答",
+      (b) => b.textContent?.trim() === "全选已加载回答",
     )!;
     all.click();
     expect(button.disabled).toBe(false);
-    expect(button.textContent).toBe("导出部分记录");
+    expect(button.textContent?.trim()).toBe("导出为 MD");
+    expect(shadow.querySelector(".badge")?.textContent).toContain("部分记录");
+    expect(shadow.querySelector(".filename-code")?.textContent).toMatch(
+      /-部分\.md$/,
+    );
     expect(shadow.querySelector(".foot input")).toBeNull();
     expect(shadow.textContent).not.toContain("已了解完整性无法核实");
-    modes.value = "select";
-    modes.dispatchEvent(new w.Event("change"));
+    mode("select");
     expect(button.disabled).toBe(false);
-    expect(button.textContent).toBe("导出部分记录");
+    expect(button.textContent?.trim()).toBe("导出为 MD");
+    expect(shadow.querySelector(".badge")?.textContent).toContain("部分记录");
     expect(
       [...shadow.querySelectorAll<HTMLInputElement>(".row input")].map(
         (e) => e.checked,

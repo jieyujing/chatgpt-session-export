@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   longImageLayout,
+  pngFile,
   planLongSlices,
   pngFiles,
 } from "../src/exporters/files";
@@ -68,6 +69,71 @@ describe("long PNG layout", () => {
 });
 
 describe("single long PNG rendering", () => {
+  it("cancels a pending renderer immediately, removes the iframe and frees a late canvas", async () => {
+    const fakeDoc = {
+      body: {
+        style: {},
+        scrollHeight: 100,
+        getBoundingClientRect: () => ({ bottom: 64 }),
+      },
+      documentElement: { style: {} },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelectorAll: () => [],
+    };
+    const append = document.body.appendChild.bind(document.body);
+    vi.spyOn(document.body, "appendChild").mockImplementation((node) => {
+      const result = append(node);
+      if (node instanceof HTMLIFrameElement) {
+        Object.defineProperty(node, "contentDocument", {
+          value: fakeDoc,
+          configurable: true,
+        });
+        node.onload?.(new Event("load"));
+      }
+      return result;
+    });
+    const target = document.createElement("canvas");
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      // Only intercept canvas creation; iframe is still a real DOM element.
+      return tag === "canvas" ? target : create(tag);
+    }) as typeof document.createElement);
+    function create(tag: string) {
+      return document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    }
+    vi.spyOn(target, "getContext").mockReturnValue({
+      fillStyle: "",
+      fillRect: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    let finish!: (page: HTMLCanvasElement) => void;
+    const render = vi.fn(
+      () =>
+        new Promise<HTMLCanvasElement>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    vi.stubGlobal("html2canvas", render);
+    const controller = new AbortController();
+    const rendering = pngFile(
+      { title: "t", meta: "m", ms: [] },
+      () => {},
+      controller.signal,
+    );
+    const rejected = expect(rendering).rejects.toThrow("cancelled");
+    await vi.waitFor(() => expect(render).toHaveBeenCalledOnce());
+    expect(document.querySelector("iframe")).not.toBeNull();
+    controller.abort(new Error("cancelled"));
+    await rejected;
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(target.width).toBe(0);
+    expect(target.height).toBe(0);
+    const late = create("canvas") as HTMLCanvasElement;
+    late.width = 1800;
+    late.height = 200;
+    finish(late);
+    await Promise.resolve();
+    expect(late.width).toBe(0);
+    expect(late.height).toBe(0);
+  });
   it("draws every slice into one canvas and returns one PNG", async () => {
     const total = 3000;
     const contexts: Array<{

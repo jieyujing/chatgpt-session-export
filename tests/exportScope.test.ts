@@ -43,6 +43,7 @@ it.each([
     expect(plan.questions).toBe(out.ms.filter((m) => m.role === "user").length);
     expect(plan.answers + plan.questions).toBe(indices.length);
     expect(name).toBe(`0-2026-01-02${partial ? "-部分" : ""}`);
+    expect(preview.filename(date)).toBe(name);
     expect(out.title).toBe("0");
     expect(out.meta.includes("部分记录")).toBe(partial);
     expect(out.meta).toContain(`${indices.length} 条`);
@@ -75,6 +76,22 @@ it("blocks empty, stale, filtered and busy selections", () => {
     { mode: "whole" as const, messages: [] },
   ])
     expect(exportScope({ ...base, ...state }).prepare).toBeNull();
+});
+it("previews the sanitized name while busy without granting an export document", () => {
+  const ready = exportScope({
+    ...base,
+    conversationTitle: "标题 / 第2版",
+    historyApplied: true,
+  });
+  const blocked = exportScope({
+    ...base,
+    conversationTitle: "标题 / 第2版",
+    historyApplied: true,
+    busy: true,
+  });
+  expect(blocked.prepare).toBeNull();
+  expect(blocked.filename(date)).toBe(ready.prepare!(date).name);
+  expect(blocked.title).toBe(ready.prepare!(date).out.title);
 });
 it("keeps the PDF print action label separate from the partial export label", () => {
   const p = exportScope({ ...base, printPreview: true, historyApplied: true });

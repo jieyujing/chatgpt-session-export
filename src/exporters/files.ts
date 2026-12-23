@@ -134,7 +134,7 @@ async function pngFile(
       f.style.height = h + "px";
       d.documentElement.style.height = h + "px";
       d.body.style.transform = "translateY(-" + a + "px)";
-      const page = await html2canvas(d.documentElement, {
+      const rendering = html2canvas(d.documentElement, {
         foreignObjectRendering: true,
         backgroundColor: "#fff",
         x: 0,
@@ -148,6 +148,15 @@ async function pngFile(
         scale,
         logging: false,
       });
+      // html2canvas itself is not cancellable. Stop waiting immediately and free a
+      // late canvas when it arrives, so cancelled work cannot leak or be downloaded.
+      void rendering.then(
+        (page) => {
+          if (signal.aborted) page.width = page.height = 0;
+        },
+        () => {},
+      );
+      const page = await abortable(rendering, signal);
       throwIfAborted(signal);
       if (page.width !== width || page.height !== heights[i])
         throw Error("图片画布尺寸异常。");
@@ -170,8 +179,11 @@ async function pngFile(
     if (y + pngPadding !== height) throw Error("图片拼接高度异常。");
     check();
     throwIfAborted(signal);
-    const blob = await new Promise<Blob>((ok, no) =>
-      c.toBlob((x) => (x ? ok(x) : no(Error("生成 PNG 失败"))), "image/png"),
+    const blob = await abortable(
+      new Promise<Blob>((ok, no) =>
+        c.toBlob((x) => (x ? ok(x) : no(Error("生成 PNG 失败"))), "image/png"),
+      ),
+      signal,
     );
     throwIfAborted(signal);
     if (blob.size > 256 * 1024 * 1024)

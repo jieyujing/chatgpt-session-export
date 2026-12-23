@@ -71,12 +71,14 @@ async function open(ids: string[]) {
   )!.shadowRoot!;
   const button = (name: string) =>
     [...shadow.querySelectorAll("button")].find(
-      (x) => x.textContent === name && !x.hidden,
+      (x) => x.textContent?.trim() === name && !x.hidden,
     )!;
   button("导出会话").click();
-  const modes = shadow.querySelector("select")!;
-  modes.value = "select";
-  modes.dispatchEvent(new w.Event("change"));
+  const mode = (value: "whole" | "select" | "answers") =>
+    shadow
+      .querySelector<HTMLInputElement>(`input[name="scope"][value="${value}"]`)!
+      .click();
+  mode("select");
   await w.fetch(endpoint);
   await vi.waitFor(() => expect(requests.length).toBe(1));
   const rows = () => [
@@ -87,10 +89,11 @@ async function open(ids: string[]) {
     blobs,
     run: shadow.querySelector<HTMLButtonElement>(".primary")!,
     button,
+    mode,
     rows,
     shadow,
     requests,
-    finish: () => finish(page(["older", "a"])),
+    finish: (response = page(["older", "a"])) => finish(response),
   };
 }
 it("merges overlap and migrates a selection made during loading despite one missing ID", async () => {
@@ -100,7 +103,11 @@ it("merges overlap and migrates a selection made during loading despite one miss
   await vi.waitFor(() => expect(t.rows()).toHaveLength(4));
   expect(t.rows().map((x) => x.checked)).toEqual([false, false, false, true]);
   expect(t.run.disabled).toBe(false);
-  expect(t.run.textContent).toBe("导出部分记录");
+  expect(t.run.textContent?.trim()).toBe("导出为 MD");
+  expect(t.shadow.querySelector(".badge")?.textContent).toContain("部分记录");
+  expect(t.shadow.querySelector(".filename-code")?.textContent).toMatch(
+    /-部分\.md$/,
+  );
   expect(t.shadow.querySelector(".foot input")).toBeNull();
   expect(t.shadow.textContent).not.toContain("已了解完整性无法核实");
   t.run.click();
@@ -126,7 +133,13 @@ it.each(["loading", "cancelled", "conflict", "awaiting consent"])(
         ),
       );
     }
-    expect(t.run.textContent).toBe("导出选段");
+    expect(t.run.textContent?.trim()).toBe("导出为 MD");
+    expect(t.shadow.querySelector(".badge")?.textContent).toContain(
+      "当前可见选段",
+    );
+    expect(t.shadow.querySelector(".filename-code")?.textContent).not.toContain(
+      "-部分",
+    );
     expect(t.run.disabled).toBe(false);
     t.run.click();
     if (phase === "loading") expect(t.requests[0].aborted).toBe(true);
@@ -139,16 +152,15 @@ it.each(["loading", "cancelled", "conflict", "awaiting consent"])(
 );
 it("keeps whole-conversation export partial when the loaded set changes", async () => {
   const t = await open(["a", "c"]);
-  const mode = t.shadow.querySelector("select")!;
-  mode.value = "whole";
-  mode.dispatchEvent(new dom.window.Event("change"));
+  t.mode("whole");
   expect(t.run.disabled).toBe(false);
   t.finish();
   await vi.waitFor(() =>
     expect(t.shadow.querySelectorAll(".row")).toHaveLength(4),
   );
   expect(t.run.disabled).toBe(false);
-  expect(t.run.textContent).toBe("导出部分记录");
+  expect(t.run.textContent?.trim()).toBe("导出为 MD");
+  expect(t.shadow.querySelector(".badge")?.textContent).toContain("部分记录");
   t.run.click();
   expect(t.downloads[0]).toMatch(/older-.*-部分\.md$/);
   expect(t.downloads[0]).not.toContain("会话记录");
@@ -157,50 +169,168 @@ it("keeps whole-conversation export partial when the loaded set changes", async 
 it("requires explicit consent before replacing the list with weak evidence", async () => {
   const t = await open(["a", ""]);
   t.finish();
-  await vi.waitFor(() => expect(t.button("确认使用未核实的历史")).toBeTruthy());
+  await vi.waitFor(() => expect(t.button("采用未核实的历史")).toBeTruthy());
   expect(t.rows()).toHaveLength(2);
-  t.button("确认使用未核实的历史").click();
+  t.button("采用未核实的历史").click();
   expect(t.rows()).toHaveLength(4);
   t.rows()[0].click();
   expect(t.run.disabled).toBe(false);
-  expect(t.run.textContent).toBe("导出部分记录");
+  expect(t.run.textContent?.trim()).toBe("导出为 MD");
+  expect(t.shadow.querySelector(".badge")?.textContent).toContain("部分记录");
   t.rows()[1].click();
   expect(t.run.disabled).toBe(false);
-  expect(t.run.textContent).toBe("导出部分记录");
+  expect(t.run.textContent?.trim()).toBe("导出为 MD");
+  expect(t.shadow.querySelector(".badge")?.textContent).toContain("部分记录");
 });
+it("keeps the web records and selection when pending history is dismissed", async () => {
+  const t = await open(["a", ""]);
+  t.rows()[1].click();
+  t.finish();
+  await vi.waitFor(() => expect(t.button("保留网页记录")).toBeTruthy());
+  const before = t.rows().map((row) => row.closest(".row")!.textContent);
+  t.button("保留网页记录").click();
+  expect(t.rows().map((row) => row.closest(".row")!.textContent)).toEqual(
+    before,
+  );
+  expect(t.rows().map((row) => row.checked)).toEqual([false, true]);
+  expect(t.button("采用未核实的历史")).toBeUndefined();
+  expect(t.shadow.querySelector(".history-region")?.textContent).toContain(
+    "已保留网页记录",
+  );
+  expect(t.button("重新加载")).toBeTruthy();
+  expect(t.shadow.querySelector(".badge")?.textContent).toContain(
+    "当前可见选段",
+  );
+  t.run.click();
+  expect(t.downloads).toHaveLength(1);
+  expect(t.downloads[0]).not.toContain("-部分");
+  const body = await t.blobs[0].text();
+  expect(body).toContain("visible 1");
+  expect(body).not.toContain("## 问题\n\nvisible 0");
+  expect(body).not.toMatch(/older|部分记录/);
+});
+it("keeps the lost-selection warning after adopting history and exporting", async () => {
+  const t = await open(["a", "", "c"]);
+  t.rows()[1].click();
+  t.rows()[2].click();
+  t.finish();
+  await vi.waitFor(() => expect(t.rows()).toHaveLength(4));
+  expect(t.rows().map((row) => row.checked)).toEqual([
+    false,
+    false,
+    false,
+    true,
+  ]);
+  const history = () => t.shadow.querySelector(".history-region")?.textContent;
+  expect(history()).toMatch(/1 条.*无法可靠匹配/);
+  expect(history()).toContain("请重新核对");
+  t.rows()[1].click();
+  expect(history()).toMatch(/1 条.*无法可靠匹配/);
+  t.run.click();
+  expect(t.downloads[0]).toMatch(/-部分\.md$/);
+  expect(await t.blobs[0].text()).toContain("2 条");
+  expect(history()).toMatch(/1 条.*无法可靠匹配/);
+  expect(t.shadow.querySelector(".rail-feedback")?.textContent).toContain(
+    "已交给浏览器下载",
+  );
+});
+it.each(["download", "print failure"])(
+  "does not overwrite a history failure with export feedback: %s",
+  async (result) => {
+    const t = await open(["a", "c"]);
+    t.rows()[0].click();
+    t.finish(new Response(null, { status: 403 }));
+    await vi.waitFor(() =>
+      expect(t.shadow.querySelector(".history-region")?.textContent).toContain(
+        "403",
+      ),
+    );
+    expect(t.button("重试加载")).toBeTruthy();
+    if (result === "print failure") {
+      dom.window.open = vi.fn(() => null);
+      t.shadow
+        .querySelector<HTMLInputElement>('input[name="format"][value="PDF"]')!
+        .click();
+      expect(t.run.textContent?.trim()).toBe("打开 PDF 打印预览");
+    }
+    t.run.click();
+    const rail = t.shadow.querySelector(".rail-feedback")!;
+    expect(rail.textContent).toContain(
+      result === "download" ? "已交给浏览器下载" : "浏览器阻止了打印页",
+    );
+    expect(rail.textContent).not.toContain("403");
+    expect(t.shadow.querySelector(".history-region")?.textContent).toContain(
+      "403",
+    );
+    expect(t.button("重试加载")).toBeTruthy();
+    expect(t.rows().map((row) => row.checked)).toEqual([true, false]);
+    expect(t.downloads).toHaveLength(result === "download" ? 1 : 0);
+  },
+);
 it("rejects a conflicting branch even with only one anchor, preserving selection", async () => {
   const t = await open(["other", ""]);
   t.rows()[0].click();
   t.finish();
   await vi.waitFor(() => expect(t.shadow.textContent).toContain("不匹配"));
   expect(t.rows()[0].checked).toBe(true);
-  expect(t.button("确认使用未核实的历史")).toBeUndefined();
+  expect(t.button("采用未核实的历史")).toBeUndefined();
 });
 it("ignores a late response after cancellation and permits a fresh load", async () => {
   const t = await open(["a", "c"]);
   t.button("取消加载").click();
   expect(t.requests[0].aborted).toBe(true);
   t.finish();
-  t.button("重试加载历史").click();
+  // Drain the late response's promise chain, not a simulated network delay.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(t.rows()).toHaveLength(2);
+  expect(t.shadow.querySelector(".history-region")?.textContent).toContain(
+    "已取消加载",
+  );
+  t.button("继续加载").click();
   await vi.waitFor(() => expect(t.requests).toHaveLength(2));
   expect(t.rows()).toHaveLength(2);
   t.finish();
   await vi.waitFor(() => expect(t.rows()).toHaveLength(4));
 });
+it("ignores a late history response after exporting without losing the result or selection", async () => {
+  const t = await open(["a", "c"]);
+  t.rows()[1].click();
+  t.run.click();
+  expect(t.requests[0].aborted).toBe(true);
+  expect(t.downloads).toHaveLength(1);
+  const body = await t.blobs[0].text();
+  expect(body).toContain("visible 1");
+  expect(body).not.toContain("## 问题\n\nvisible 0");
+  expect(body).not.toMatch(/older|部分记录/);
+  const history = t.shadow.querySelector(".history-region")!.textContent;
+  const feedback = t.shadow.querySelector(".rail-feedback")!.textContent;
+  expect(history).toContain("停止加载");
+  expect(feedback).toContain("已交给浏览器下载");
+  t.finish();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(t.rows()).toHaveLength(2);
+  expect(t.rows().map((row) => row.checked)).toEqual([false, true]);
+  expect(t.shadow.querySelector(".history-region")!.textContent).toBe(history);
+  expect(t.shadow.querySelector(".rail-feedback")!.textContent).toBe(feedback);
+  expect(t.shadow.querySelector(".primary")).toBe(t.run);
+  expect(t.downloads).toHaveLength(1);
+});
 it("refuses to commit after a branch change while awaiting consent", async () => {
   const t = await open(["a"]);
   t.finish();
-  await vi.waitFor(() => expect(t.button("确认使用未核实的历史")).toBeTruthy());
+  await vi.waitFor(() => expect(t.button("采用未核实的历史")).toBeTruthy());
   dom.window.document
     .querySelector("[data-message-id]")!
     .setAttribute("data-message-id", "other");
-  t.button("确认使用未核实的历史").click();
+  t.button("采用未核实的历史").click();
   expect(t.rows()).toHaveLength(1);
   expect(t.shadow.textContent).toContain("分支已变化");
 });
 it("closing the dialog immediately aborts the pending page", async () => {
   const t = await open(["a", "c"]);
-  t.button("关闭").click();
+  t.shadow
+    .querySelector<HTMLButtonElement>('[aria-label="关闭导出窗口"]')!
+    .click();
   expect(t.requests[0].aborted).toBe(true);
   t.finish();
   expect(t.shadow.querySelector(".pane")).toBeNull();
