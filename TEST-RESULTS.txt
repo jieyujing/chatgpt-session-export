@@ -1,10 +1,18 @@
-ChatGPT 单会话导出 0.5.0 — 验证记录
+ChatGPT 单会话导出 0.5.1 — 验证记录
 日期：2026-12-23
 
 npm run check
 - TypeScript: passed
 - Vite build: passed
-- Vitest: 13 test files passed; 143 tests passed
+- Vitest: 14 test files passed; 147 tests passed
+
+0.5.1 虚拟化长对话时间轴修复
+- 识别 ChatGPT 新 DOM：`.thread-scroll-container`、`[data-turn-key]`、`[data-user-message-bubble]`、`data-chatgpt-search-message-ids`
+- 用当前会话已捕获的 `capture` 接口数据补齐虚拟化后未挂载的提问；后台调用既有分页加载补齐更早历史
+- DOM 虚拟窗口替换后仍保留全部圆点，重新绑定当前窗口元素并更新当前提问高亮
+- 点击未挂载提问时设置 `?message=<uuid>` 并触发 ChatGPT 路由；目标挂载后滚动定位，随后清理地址参数
+- 验证 `loadHistory` 后台分页合并与分页失败回退
+- Chromium 合成虚拟化夹具：初始仅挂载 3 个提问，捕获接口响应后时间轴显示 8 个；点击最早提问后路由挂载目标、自动清理 `?message`、定位到目标并高亮对应圆点
 
 0.5.0 对话时间轴
 - 新增时间轴标记布局、摘要/截断、稳定/回退消息标识、收藏解析测试
@@ -26,7 +34,7 @@ npm run check
 - caption/title 卡片、仅含强调标签的布局段落转为富文本；真实代码树与带语言代码块保持代码框
 - 标题区、评分卡按原始网页样式调整；用户提供的 17:12 导出副本仅保留 1 个真实代码块，零模板/HTML 标签泄漏
 
-可选浏览器检查：node scripts/verify-ui.mjs（0.4.2 基线回归，0.5.0 重新运行通过）
+可选浏览器检查：node scripts/verify-ui.mjs（0.4.2 基线回归，0.5.1 重新运行通过）
 - Chromium，编译后的真实 userscript，合成会话与拦截 API（不访问真实用户数据）
 - HTML / MD 实际下载通过；PNG 真实 html2canvas 渲染与文件签名通过
 - PNG 取消后 iframe 移除、迟到 canvas 释放、不额外下载、新任务成功

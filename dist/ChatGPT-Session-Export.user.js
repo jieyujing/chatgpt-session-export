@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.5.0
+// @version      0.5.1
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -1911,15 +1911,15 @@
       last = i;
     }
   }
-  function assertApiBranch(history, visible) {
+  function assertApiBranch(history2, visible) {
     if (!visible.length || visible.some((m) => !m.stableId))
       throw new Error("没有可靠的页面消息 ID，无法验证接口分支；保留网页记录。");
-    const index = uniqueIndex(history);
+    const index = uniqueIndex(history2);
     uniqueIndex(visible);
     let last = -1;
     for (const m of visible) {
       const i = index.get(m.id);
-      if (i === void 0 || i <= last || history[i].role !== m.role)
+      if (i === void 0 || i <= last || history2[i].role !== m.role)
         throw new Error("接口消息与当前分支不匹配；保留网页记录。");
       last = i;
     }
@@ -2184,9 +2184,9 @@
       )
     );
   }
-  function contentText(n) {
+  function contentText$1(n) {
     if ("text" in n) return n.raw ? cleanComponents(n.text) : n.text;
-    return n.k === "br" ? " " : n.c.map(contentText).join("");
+    return n.k === "br" ? " " : n.c.map(contentText$1).join("");
   }
   function exportScope(state2) {
     const {
@@ -2207,7 +2207,7 @@
     const partial = mode === "whole" || bulkAnswers || historyApplied;
     const ready = !busy && records.length > 0;
     const firstUser = messages.find((m) => m.role === "user");
-    const fallbackTitle = firstUser ? contentText(firstUser.content).replace(/\s+/g, " ").trim() : "";
+    const fallbackTitle = firstUser ? contentText$1(firstUser.content).replace(/\s+/g, " ").trim() : "";
     const title = Array.from(
       (conversationTitle2 || "").replace(/\s+/g, " ").trim() || fallbackTitle || "ChatGPT 会话"
     ).slice(0, 120).join("").trim() || "ChatGPT 会话";
@@ -2352,14 +2352,93 @@
       };
     });
   }
+  function normalizeTimelineText(node) {
+    let text = (node.textContent || "").replace(/\s+/g, " ").trim();
+    text = text.replace(/^(?:you\s+said|said|您说|你说)\s*[:：]?\s*/i, "");
+    return text;
+  }
+  function firstSearchMessageId(unit, fallback) {
+    if (unit) {
+      const holder2 = unit.hasAttribute("data-chatgpt-search-message-ids") ? unit : unit.querySelector("[data-chatgpt-search-message-ids]");
+      const raw2 = holder2?.getAttribute("data-chatgpt-search-message-ids") || "";
+      const id2 = raw2.trim().split(/\s+/)[0];
+      if (id2) return id2;
+    }
+    const holder = fallback.closest("[data-chatgpt-search-message-ids]") || fallback.querySelector("[data-chatgpt-search-message-ids]");
+    const raw = holder?.getAttribute("data-chatgpt-search-message-ids") || "";
+    const id = raw.trim().split(/\s+/)[0];
+    if (id) return id;
+    return fallback.getAttribute("data-message-id") || fallback.getAttribute("data-chatgpt-selection-message-id") || fallback.closest("[data-chatgpt-selection-message-id]")?.getAttribute("data-chatgpt-selection-message-id") || "";
+  }
+  function activeThreadContainer() {
+    if (typeof document.querySelectorAll !== "function") return null;
+    const containers = [...document.querySelectorAll(".thread-scroll-container")];
+    if (!containers.length) return null;
+    if (containers.length === 1) return containers[0];
+    const cid = /\/c\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(location.pathname)?.[1];
+    if (cid) {
+      const matching = containers.find(
+        (container) => [
+          ...container.querySelectorAll(
+            "[data-chatgpt-selection-conversation-id]"
+          )
+        ].some(
+          (el2) => el2.getAttribute("data-chatgpt-selection-conversation-id") === cid
+        )
+      );
+      if (matching) return matching;
+    }
+    const visible = containers.filter((container) => {
+      const el2 = container;
+      return el2.clientHeight > 0 || el2.offsetParent !== null || el2.getBoundingClientRect().height > 0;
+    });
+    return visible.at(-1) || containers.at(-1) || null;
+  }
+  function newUiTimelineTurns() {
+    const thread = activeThreadContainer();
+    const root2 = thread || doc$3.querySelector("main") || doc$3;
+    const turns = [...root2.querySelectorAll("[data-turn-key]")];
+    if (!turns.length) return [];
+    const cid = /\/c\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(location.pathname)?.[1];
+    const out = [];
+    turns.forEach((turn, index) => {
+      const bubble = turn.querySelector("[data-user-message-bubble]");
+      if (!bubble) return;
+      const owner = turn.querySelector(
+        "[data-chatgpt-selection-conversation-id]"
+      );
+      if (cid && owner && owner.getAttribute("data-chatgpt-selection-conversation-id") !== cid)
+        return;
+      const turnKey = turn.getAttribute("data-turn-key") || "";
+      const userUnit = bubble.closest(
+        '[data-chatgpt-search-unit-key$=":user"]'
+      ) || [
+        ...turn.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]')
+      ].find((unit) => unit.contains(bubble)) || null;
+      const messageId = firstSearchMessageId(userUnit, bubble);
+      const stable = Boolean(messageId || turnKey);
+      const id = messageId || turnKey || (turn.getAttribute("data-turn-key") || "snapshot-" + index) + ":user";
+      out.push({
+        id,
+        stableId: stable,
+        text: normalizeTimelineText(bubble),
+        element: bubble,
+        ...messageId ? { messageId } : {},
+        ...turnKey ? { turnKey } : {}
+      });
+    });
+    return out;
+  }
   function timelineTurns() {
-    const m = doc$3.querySelector("main");
+    const modern = newUiTimelineTurns();
+    if (modern.length) return modern;
+    const m = doc$3.querySelector("main") || activeThreadContainer();
     if (!m) return [];
     let nodes = [...m.querySelectorAll(scope)].filter(
       (n) => n.getAttribute("data-message-author-role") === "user" && !n.parentElement?.closest(scope)
     );
     if (!nodes.length)
-      nodes = [...m.querySelectorAll('[data-user-message-bubble="true"]')].filter(
+      nodes = [...m.querySelectorAll("[data-user-message-bubble]")].filter(
         (n) => !n.parentElement?.closest(scope)
       );
     return nodes.map((n, index) => {
@@ -2370,13 +2449,12 @@
       const containerId = idContainer.getAttribute("data-message-id") || "";
       const id = directId || containerId || idContainer.getAttribute("data-turn-id") || (idContainer.getAttribute("data-turn-key") || "snapshot-" + index) + ":user";
       const body = n.querySelector(".whitespace-pre-wrap,[data-message-text]") || n;
-      let text = (body.textContent || "").replace(/\s+/g, " ").trim();
-      text = text.replace(/^(?:you\s+said|said|您说|你说)\s*[:：]?\s*/i, "");
       return {
         id,
         stableId: Boolean(directId || containerId),
-        text,
-        element: n
+        text: normalizeTimelineText(body),
+        element: n,
+        ...directId || containerId ? { messageId: directId || containerId } : {}
       };
     });
   }
@@ -3893,6 +3971,7 @@ label.msg-row:active{background:var(--brand-soft)}
   const TOOLTIP_ID = "local-chat-export-timeline-tip";
   const HELP_ID = "local-chat-export-timeline-help";
   const CLEANUP_KEY = /* @__PURE__ */ Symbol.for("local.chat-session-export.timeline.cleanup");
+  const MESSAGE_PARAM = "message";
   let ui = null;
   let markers = [];
   let markersSignature = "";
@@ -3908,6 +3987,8 @@ label.msg-row:active{background:var(--brand-soft)}
   let pressTimer = null;
   let suppressClickUntil = 0;
   let cleanupGlobal = null;
+  let apiHistory = null;
+  let navigationToken = 0;
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
   const currentCleanupSlot = () => window;
   function requestFrame(callback) {
@@ -3996,6 +4077,103 @@ label.msg-row:active{background:var(--brand-soft)}
     } catch {
     }
   }
+  function contentText(content) {
+    if ("text" in content) return content.text;
+    if (content.k === "br") return "\n";
+    return content.c.map(contentText).join(" ");
+  }
+  function apiUserTurns() {
+    const records = apiHistory?.records ?? [];
+    return records.filter((record) => record.role === "user").map((record) => ({
+      id: record.id,
+      stableId: true,
+      text: contentText(record.content).replace(/\s+/g, " ").trim(),
+      messageId: record.id
+    }));
+  }
+  function syncApiHistory() {
+    const current = capture?.current() ?? null;
+    if (!current) {
+      apiHistory?.loading?.abort();
+      apiHistory = null;
+      return;
+    }
+    if (apiHistory?.captured === current) return;
+    apiHistory?.loading?.abort();
+    const state2 = {
+      captured: current,
+      records: current.root.records
+    };
+    apiHistory = state2;
+    if (!current.root.info.has_previous_page) return;
+    const controller = new AbortController();
+    state2.loading = controller;
+    const check = () => {
+      if (controller.signal.aborted || capture?.current() !== current)
+        throw new Error("会话已切换。");
+    };
+    void loadHistory(
+      current,
+      capture.request.bind(capture),
+      location.origin,
+      controller.signal,
+      check,
+      () => {
+      }
+    ).then((records) => {
+      if (controller.signal.aborted || capture?.current() !== current) return;
+      state2.records = records;
+      state2.loading = void 0;
+      if (apiHistory === state2) syncTimeline();
+    }).catch(() => {
+      if (apiHistory === state2) state2.loading = void 0;
+    });
+  }
+  function sourceTurnsFrom(domTurns, apiTurns) {
+    if (!apiTurns.length) return domTurns;
+    const lookup = /* @__PURE__ */ new Map();
+    for (const turn of domTurns) {
+      if (turn.id) lookup.set(turn.id, turn);
+      if (turn.messageId) lookup.set(turn.messageId, turn);
+      if (turn.turnKey) lookup.set(turn.turnKey, turn);
+    }
+    const byText = /* @__PURE__ */ new Map();
+    for (const turn of domTurns) {
+      const group = byText.get(turn.text) || [];
+      group.push(turn);
+      byText.set(turn.text, group);
+    }
+    const used = /* @__PURE__ */ new Set();
+    const takeByText = (text) => {
+      const group = byText.get(text);
+      if (!group) return void 0;
+      const unused = group.findIndex((turn) => !used.has(turn));
+      if (unused < 0) return void 0;
+      return group.splice(unused, 1)[0];
+    };
+    const out = apiTurns.map((turn) => {
+      const mounted = lookup.get(turn.id) || takeByText(turn.text);
+      if (mounted) {
+        used.add(mounted);
+        return {
+          ...turn,
+          element: mounted.element,
+          ...mounted.turnKey ? { turnKey: mounted.turnKey } : {}
+        };
+      }
+      return turn;
+    });
+    let lastMatched = -1;
+    domTurns.forEach((turn, index) => {
+      if (used.has(turn)) lastMatched = index;
+    });
+    domTurns.forEach((turn, index) => {
+      if (used.has(turn) || lastMatched < 0 || index <= lastMatched) return;
+      if (out.some((existing) => existing.id === turn.id)) return;
+      out.push(turn);
+    });
+    return out;
+  }
   function markerAriaLabel(marker2, index) {
     return `${starred.has(marker2.key) ? "已收藏，" : ""}第 ${index + 1} 条提问：${marker2.summary}`;
   }
@@ -4070,19 +4248,34 @@ label.msg-row:active{background:var(--brand-soft)}
     const parent = scrollParent(element);
     if (parent) {
       const rect = parent.getBoundingClientRect();
+      const height2 = rect.height;
+      const scrollHeight2 = parent.scrollHeight;
+      const maxScroll2 = Math.max(0, scrollHeight2 - height2);
+      const reverse = window.getComputedStyle(parent).flexDirection === "column-reverse";
+      const logicalScroll = reverse ? clamp(parent.scrollTop + maxScroll2, 0, maxScroll2) : clamp(parent.scrollTop, 0, maxScroll2);
       return {
         top: rect.top,
-        height: rect.height,
+        height: height2,
         scrollTop: parent.scrollTop,
-        scrollHeight: parent.scrollHeight
+        scrollHeight: scrollHeight2,
+        maxScroll: maxScroll2,
+        logicalScroll,
+        reverse
       };
     }
     const scrolling = doc$1.scrollingElement || doc$1.documentElement;
+    const height = window.innerHeight || doc$1.documentElement.getBoundingClientRect().height || 768;
+    const scrollHeight = scrolling.scrollHeight || doc$1.documentElement.scrollHeight || doc$1.body?.scrollHeight || 0;
+    const maxScroll = Math.max(0, scrollHeight - height);
+    const scrollTop = window.scrollY || scrolling.scrollTop || doc$1.documentElement.scrollTop || doc$1.body?.scrollTop || 0;
     return {
       top: 0,
-      height: window.innerHeight || doc$1.documentElement.getBoundingClientRect().height || 768,
-      scrollTop: window.scrollY || scrolling.scrollTop || doc$1.documentElement.scrollTop || doc$1.body?.scrollTop || 0,
-      scrollHeight: scrolling.scrollHeight || doc$1.documentElement.scrollHeight || doc$1.body?.scrollHeight || 0
+      height,
+      scrollTop,
+      scrollHeight,
+      maxScroll,
+      logicalScroll: clamp(scrollTop, 0, maxScroll),
+      reverse: false
     };
   }
   function scrollParent(element) {
@@ -4104,12 +4297,20 @@ label.msg-row:active{background:var(--brand-soft)}
       if (ui.track.scrollTop !== 0) ui.track.scrollTop = 0;
       return;
     }
-    const metrics = scrollMetrics(markers[0].element);
-    const conversationMaxScroll = Math.max(
-      0,
-      metrics.scrollHeight - metrics.height
-    );
-    const ratio = conversationMaxScroll ? clamp(metrics.scrollTop / conversationMaxScroll, 0, 1) : 0;
+    const allMounted = markers.every((marker2) => marker2.element?.isConnected);
+    let ratio = 0;
+    if (allMounted) {
+      const anchor = markers.find(
+        (marker2) => marker2.element?.isConnected
+      )?.element;
+      if (anchor) {
+        const metrics = scrollMetrics(anchor);
+        ratio = metrics.maxScroll ? clamp(metrics.logicalScroll / metrics.maxScroll, 0, 1) : 0;
+      }
+    } else {
+      const index = activeIndex >= 0 ? activeIndex : 0;
+      ratio = markers.length > 1 ? clamp(index / (markers.length - 1), 0, 1) : 0;
+    }
     const target = Math.round(ratio * maxScroll);
     if (Math.abs(ui.track.scrollTop - target) > 1) ui.track.scrollTop = target;
   }
@@ -4126,35 +4327,53 @@ label.msg-row:active{background:var(--brand-soft)}
   }
   function updateActiveFromScroll() {
     if (!markers.length) return;
-    const metrics = scrollMetrics(markers[0].element);
-    const scrollable = metrics.scrollHeight > metrics.height + 2;
-    if (scrollable && metrics.scrollTop <= 1) {
-      setActiveIndex(0);
+    const live = [];
+    markers.forEach((marker2, index) => {
+      if (marker2.element?.isConnected)
+        live.push({ marker: marker2, index, element: marker2.element });
+    });
+    if (!live.length) return;
+    const metrics = scrollMetrics(live[0].element);
+    const scrollable = metrics.maxScroll > 2;
+    if (scrollable && metrics.logicalScroll <= 1) {
+      setActiveIndex(live[0].index);
+      positionTrackToConversation();
       return;
     }
-    if (scrollable && metrics.scrollTop + metrics.height >= metrics.scrollHeight - 2) {
+    if (scrollable && metrics.logicalScroll >= metrics.maxScroll - 2) {
       setActiveIndex(markers.length - 1);
+      positionTrackToConversation();
       return;
     }
     const reference = metrics.top + metrics.height * 0.55;
-    const tops = markers.map(
-      (marker2) => marker2.element.getBoundingClientRect().top
-    );
-    setActiveIndex(activeTimelineMarker(tops, reference));
+    const tops = live.map((item) => item.element.getBoundingClientRect().top);
+    const local = activeTimelineMarker(tops, reference);
+    setActiveIndex(live[Math.max(0, local)]?.index ?? live[0].index);
+    positionTrackToConversation();
   }
   function updateGeometry() {
     if (!ui || !markers.length) return;
     const railHeight = ui.timeline.clientHeight || ui.track.clientHeight || Math.max(160, (window.innerHeight || 768) - 232);
-    const rects = markers.map((marker2) => marker2.element.getBoundingClientRect());
     const count = markers.length;
-    const firstTop = rects[0]?.top ?? 0;
-    const lastTop = rects[count - 1]?.top ?? 0;
-    const span = lastTop - firstTop;
-    const bases = markers.map((_, index) => {
+    const allMounted = markers.every(
+      (marker2) => marker2.element?.isConnected === true
+    );
+    let bases = markers.map((_, index) => {
       if (count === 1) return 0.5;
-      if (!(span > 0)) return index / (count - 1);
-      return clamp((rects[index].top - firstTop) / span, 0, 1);
+      return index / (count - 1);
     });
+    if (allMounted) {
+      const rects = markers.map(
+        (marker2) => marker2.element.getBoundingClientRect()
+      );
+      const firstTop = rects[0]?.top ?? 0;
+      const lastTop = rects[count - 1]?.top ?? 0;
+      const span = lastTop - firstTop;
+      if (span > 0)
+        bases = markers.map(
+          (_, index) => clamp((rects[index].top - firstTop) / span, 0, 1)
+        );
+    }
     const layout = timelineLayout(bases, railHeight, PADDING, MIN_GAP);
     contentHeight = layout.contentHeight;
     ui.content.style.height = `${contentHeight}px`;
@@ -4189,6 +4408,9 @@ label.msg-row:active{background:var(--brand-soft)}
     conversationId = "";
     activeIndex = -1;
     contentHeight = 0;
+    navigationToken++;
+    apiHistory?.loading?.abort();
+    apiHistory = null;
     hideTooltip();
     if (ui) {
       ui.content.replaceChildren();
@@ -4212,6 +4434,130 @@ label.msg-row:active{background:var(--brand-soft)}
         inline: "nearest"
       });
     }
+  }
+  function scrollToRatio(index, count) {
+    const anchor = markers.find((marker2) => marker2.element?.isConnected)?.element;
+    const metrics = anchor ? scrollMetrics(anchor) : null;
+    if (!metrics || !metrics.maxScroll) return;
+    const ratio = count > 1 ? clamp(index / (count - 1), 0, 1) : 0;
+    const reduce = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior = reduce ? "auto" : "smooth";
+    const parent = anchor ? scrollParent(anchor) : null;
+    const logical = ratio * metrics.maxScroll;
+    if (parent) {
+      const top = metrics.reverse ? logical - metrics.maxScroll : logical;
+      try {
+        parent.scrollTo({ top, behavior });
+      } catch {
+        parent.scrollTop = top;
+      }
+    } else if (typeof window.scrollTo === "function") {
+      try {
+        window.scrollTo({ top: logical, behavior });
+      } catch {
+      }
+    }
+  }
+  function targetElement(targetId, targetText = "") {
+    const turns = timelineTurns();
+    const found = turns.find(
+      (turn) => turn.id === targetId || turn.messageId === targetId || turn.turnKey === targetId
+    ) || (targetText ? turns.find((turn) => turn.text === targetText) : void 0);
+    return found?.element ?? null;
+  }
+  function cleanupMessageParam(targetId, originalPath) {
+    if (location.pathname !== originalPath) return;
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.get(MESSAGE_PARAM) !== targetId) return;
+      u.searchParams.delete(MESSAGE_PARAM);
+      history.replaceState(
+        history.state,
+        "",
+        u.pathname + (u.search || "") + u.hash
+      );
+    } catch {
+    }
+  }
+  function waitForTarget(targetId, targetText, token, originalPath, timeoutMs) {
+    return new Promise((resolve) => {
+      const started = Date.now();
+      let sightings = 0;
+      const check = () => {
+        if (token !== navigationToken || location.pathname !== originalPath) {
+          resolve(null);
+          return;
+        }
+        const found = targetElement(targetId, targetText);
+        if (found) {
+          sightings++;
+          if (sightings >= 2) {
+            resolve(found);
+            return;
+          }
+        } else {
+          sightings = 0;
+        }
+        if (Date.now() - started >= timeoutMs) {
+          resolve(null);
+          return;
+        }
+        window.setTimeout(check, 120);
+      };
+      window.setTimeout(check, 120);
+    });
+  }
+  function finishTarget(found, token, targetId, targetText, originalPath) {
+    if (token !== navigationToken) return;
+    cleanupMessageParam(targetId, originalPath);
+    window.setTimeout(() => {
+      if (token !== navigationToken) return;
+      const live = targetElement(targetId, targetText) || (found.isConnected ? found : null);
+      if (live) scrollToMarker(live);
+    }, 160);
+  }
+  function jumpToMarker(index) {
+    const marker2 = markers[index];
+    if (!marker2) return;
+    const token = ++navigationToken;
+    const targetId = marker2.messageId || marker2.turnKey || "";
+    const targetText = marker2.text;
+    const originalPath = location.pathname;
+    if (marker2.element?.isConnected) {
+      scrollToMarker(marker2.element);
+      return;
+    }
+    setActiveIndex(index);
+    const canRoute = /^[a-f0-9-]{16,}$/i.test(targetId) && /\/c\/[a-z0-9-]+/i.test(originalPath);
+    if (!canRoute) {
+      scrollToRatio(index, markers.length);
+      return;
+    }
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set(MESSAGE_PARAM, targetId);
+      history.replaceState(null, "", u.pathname + u.search + u.hash);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+    } catch {
+      scrollToRatio(index, markers.length);
+      return;
+    }
+    void waitForTarget(targetId, targetText, token, originalPath, 7e3).then(
+      (found) => {
+        if (token !== navigationToken) return;
+        cleanupMessageParam(targetId, originalPath);
+        if (found) {
+          finishTarget(found, token, targetId, targetText, originalPath);
+          return;
+        }
+        scrollToRatio(index, markers.length);
+        window.setTimeout(() => {
+          if (token !== navigationToken) return;
+          const live = targetElement(targetId, targetText);
+          if (live) scrollToMarker(live);
+        }, 450);
+      }
+    );
   }
   function cancelPress() {
     if (pressTimer !== null) {
@@ -4262,7 +4608,7 @@ label.msg-row:active{background:var(--brand-soft)}
         return;
       }
       const marker2 = markerForKey(dot.dataset.timelineKey || "");
-      if (marker2) scrollToMarker(marker2.element);
+      if (marker2) jumpToMarker(markers.indexOf(marker2));
     };
     const onKeyDown = (event) => {
       const keyEvent = event;
@@ -4287,7 +4633,7 @@ label.msg-row:active{background:var(--brand-soft)}
       keyEvent.preventDefault();
       const next = markers[nextIndex];
       next.dot?.focus({ preventScroll: true });
-      scrollToMarker(next.element);
+      jumpToMarker(nextIndex);
     };
     const onContextMenu = (event) => {
       if (closestDot(event.target)) event.preventDefault();
@@ -4420,6 +4766,9 @@ label.msg-row:active{background:var(--brand-soft)}
     starred = /* @__PURE__ */ new Set();
     activeIndex = -1;
     contentHeight = 0;
+    navigationToken++;
+    apiHistory?.loading?.abort();
+    apiHistory = null;
     hideTooltip();
     cancelPress();
     cancelScheduledFrame();
@@ -4474,6 +4823,8 @@ label.msg-row:active{background:var(--brand-soft)}
     if (value) {
       cancelPress();
       cancelScheduledFrame();
+      apiHistory?.loading?.abort();
+      if (apiHistory?.loading) apiHistory = null;
       applyVisibility();
     } else {
       syncTimeline();
@@ -4487,7 +4838,10 @@ label.msg-row:active{background:var(--brand-soft)}
       applyVisibility();
       return;
     }
-    const turns = timelineTurns();
+    syncApiHistory();
+    const domTurns = timelineTurns();
+    const apiTurns = apiUserTurns();
+    const turns = sourceTurnsFrom(domTurns, apiTurns);
     if (!turns.length) {
       if (markers.length || markersSignature) clearMarkers();
       applyVisibility();
@@ -4504,7 +4858,9 @@ label.msg-row:active{background:var(--brand-soft)}
         key: keys[index],
         text: turn.text,
         summary: summarizeTimelineText(turn.text),
-        element: turn.element,
+        element: turn.element?.isConnected ? turn.element : void 0,
+        ...turn.messageId ? { messageId: turn.messageId } : {},
+        ...turn.turnKey ? { turnKey: turn.turnKey } : {},
         y: 0
       }));
       buildDots();
@@ -4517,10 +4873,14 @@ label.msg-row:active{background:var(--brand-soft)}
     let elementsChanged = false;
     markers.forEach((marker2, index) => {
       const turn = turns[index];
-      if (turn && marker2.element !== turn.element) {
-        marker2.element = turn.element;
+      if (!turn) return;
+      const linked = turn.element?.isConnected ? turn.element : void 0;
+      if (marker2.element !== linked) {
+        marker2.element = linked;
         elementsChanged = true;
       }
+      marker2.messageId = turn.messageId;
+      marker2.turnKey = turn.turnKey;
     });
     refreshTheme();
     const becameVisible = applyVisibility();
@@ -4793,7 +5153,7 @@ label.msg-row:active{background:var(--brand-soft)}
     let format = "MD";
     let apiRoot = null;
     let uncertain = false;
-    let history = { kind: "idle" };
+    let history2 = { kind: "idle" };
     let result = { kind: "idle" };
     let historyTask = null;
     let pending = null;
@@ -4957,7 +5317,7 @@ label.msg-row:active{background:var(--brand-soft)}
     function renderHistory() {
       const gap = pagemeta(ms).gap;
       const key = JSON.stringify([
-        history,
+        history2,
         isStreaming,
         pageProblem,
         gap,
@@ -5006,18 +5366,18 @@ label.msg-row:active{background:var(--brand-soft)}
         );
       }
       let card = null;
-      switch (history.kind) {
+      switch (history2.kind) {
         case "loading":
           card = notice(
             "loading",
             "正在补充更早的记录…",
-            history.page ? `正在加载第 ${history.page} 页；完成并核验后更新列表。你可以先勾选，也可以直接导出当前记录。` : "正在等待当前会话请求。你可以先勾选，也可以直接导出当前记录。",
+            history2.page ? `正在加载第 ${history2.page} 页；完成并核验后更新列表。你可以先勾选，也可以直接导出当前记录。` : "正在等待当前会话请求。你可以先勾选，也可以直接导出当前记录。",
             [
               contextualButton(
                 "取消加载",
                 () => {
                   stopHistory();
-                  history = { kind: "cancelled", forExport: false };
+                  history2 = { kind: "cancelled", forExport: false };
                   render();
                 },
                 "history-cancel",
@@ -5028,7 +5388,7 @@ label.msg-row:active{background:var(--brand-soft)}
           );
           break;
         case "failed":
-          card = notice("error", "历史加载失败", history.message, [
+          card = notice("error", "历史加载失败", history2.message, [
             contextualButton(
               "重试加载",
               () => void loadEarlier(),
@@ -5063,7 +5423,7 @@ label.msg-row:active{background:var(--brand-soft)}
                 "保留网页记录",
                 () => {
                   stopHistory();
-                  history = { kind: "dismissed" };
+                  history2 = { kind: "dismissed" };
                   render();
                 },
                 "history-reject"
@@ -5081,8 +5441,8 @@ label.msg-row:active{background:var(--brand-soft)}
         case "cancelled":
           card = notice(
             "info",
-            history.forExport ? "已停止加载历史" : "已取消加载，保留网页记录",
-            history.forExport ? "本次导出只包含当前已加载的内容，历史记录未补充。" : "当前列表只含网页消息，仍可继续选择或导出。",
+            history2.forExport ? "已停止加载历史" : "已取消加载，保留网页记录",
+            history2.forExport ? "本次导出只包含当前已加载的内容，历史记录未补充。" : "当前列表只含网页消息，仍可继续选择或导出。",
             [
               contextualButton(
                 "继续加载",
@@ -5116,13 +5476,13 @@ label.msg-row:active{background:var(--brand-soft)}
             `已采用${uncertain ? "未核实的历史" : "历史记录"} · 共 ${ms.length} 条`,
             uncertain ? "历史与当前分支的一致性未核实，导出将标记为部分记录。" : "历史完整性及分支未独立核实，导出将标记为部分记录。"
           );
-          if (history.lost) {
+          if (history2.lost) {
             const lost = el("div", "", "lost-note");
             lost.append(
               icon("warning-circle"),
               el(
                 "span",
-                `有 ${history.lost} 条选择无法可靠匹配，已取消勾选，请重新核对并选择。`
+                `有 ${history2.lost} 条选择无法可靠匹配，已取消勾选，请重新核对并选择。`
               )
             );
             card.querySelector(".notice-body")?.append(lost);
@@ -5550,7 +5910,7 @@ label.msg-row:active{background:var(--brand-soft)}
         again.dataset.focusKey = "again";
         v.secondary.append(again);
       }
-      v.helper.textContent = processing ? "关闭窗口也会取消导出；取消导出保留当前窗口内的选择。" : done ? "不含附件原件。" : !ms.length ? "不会生成空文件。" : history.kind === "loading" ? "现在导出会停止加载历史，只保存当前已加载的内容。" : scope2.partial ? "文件名与打印标题会带「-部分」，不含附件原件。" : "只保存当前可见的选段，不含附件原件。";
+      v.helper.textContent = processing ? "关闭窗口也会取消导出；取消导出保留当前窗口内的选择。" : done ? "不含附件原件。" : !ms.length ? "不会生成空文件。" : history2.kind === "loading" ? "现在导出会停止加载历史，只保存当前已加载的内容。" : scope2.partial ? "文件名与打印标题会带「-部分」，不含附件原件。" : "只保存当前可见的选段，不含附件原件。";
     }
     function render(list = false) {
       if (closed) return;
@@ -5576,7 +5936,7 @@ label.msg-row:active{background:var(--brand-soft)}
     function historyFailed(error) {
       historyTask = null;
       pending = null;
-      history = { kind: "failed", message: errorText(error) };
+      history2 = { kind: "failed", message: errorText(error) };
       render();
     }
     function applyHistory(candidate, confirmed) {
@@ -5591,7 +5951,7 @@ label.msg-row:active{background:var(--brand-soft)}
         historyTask = null;
         pending = null;
         bulkAnswers = false;
-        history = { kind: "applied", lost };
+        history2 = { kind: "applied", lost };
         resetResult();
         render(true);
         announce2(
@@ -5606,7 +5966,7 @@ label.msg-row:active{background:var(--brand-soft)}
         return;
       const task = new AbortController();
       historyTask = task;
-      history = { kind: "loading", page: 0 };
+      history2 = { kind: "loading", page: 0 };
       render();
       try {
         const candidate = await prepareHistory(
@@ -5617,14 +5977,14 @@ label.msg-row:active{background:var(--brand-soft)}
           checkPage,
           (page) => {
             if (historyTask !== task || closed) return;
-            history = { kind: "loading", page };
+            history2 = { kind: "loading", page };
             render();
           }
         );
         if (historyTask !== task || closed) return;
         if (candidate.status === "uncertain") {
           pending = candidate;
-          history = { kind: "pending" };
+          history2 = { kind: "pending" };
           render();
         } else applyHistory(candidate, false);
       } catch (error) {
@@ -5650,7 +6010,7 @@ label.msg-row:active{background:var(--brand-soft)}
       uncertain = false;
       pageProblem = "";
       isStreaming = streaming();
-      history = { kind: "idle" };
+      history2 = { kind: "idle" };
       result = { kind: "idle" };
       render(true);
       announce2(
@@ -5670,8 +6030,8 @@ label.msg-row:active{background:var(--brand-soft)}
       isStreaming = next;
       if (next) {
         stopHistory();
-        if (history.kind === "loading" || history.kind === "pending")
-          history = { kind: "cancelled", forExport: false };
+        if (history2.kind === "loading" || history2.kind === "pending")
+          history2 = { kind: "cancelled", forExport: false };
       } else if (wasStreaming && !busy()) {
         const anchors = domSnapshot.filter((m) => m.stableId);
         try {
@@ -5711,9 +6071,9 @@ label.msg-row:active{background:var(--brand-soft)}
         const f = format;
         const { out, name } = scope2.prepare(/* @__PURE__ */ new Date());
         if (historyTask || pending) {
-          const wasLoading = history.kind === "loading";
+          const wasLoading = history2.kind === "loading";
           stopHistory();
-          history = wasLoading ? { kind: "cancelled", forExport: true } : { kind: "dismissed" };
+          history2 = wasLoading ? { kind: "cancelled", forExport: true } : { kind: "dismissed" };
         }
         task = new AbortController();
         exportTask = task;

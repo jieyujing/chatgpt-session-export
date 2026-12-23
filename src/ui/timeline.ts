@@ -1,4 +1,5 @@
 import { route, timelineTurns, type TimelineTurn } from "../adapters/dom";
+import { capture, loadHistory, type Captured } from "../adapters/api";
 import {
   activeTimelineMarker,
   conversationIdFromPath,
@@ -8,6 +9,7 @@ import {
   summarizeTimelineText,
   timelineLayout,
 } from "../domain/timeline";
+import type { ContentNode, Message } from "../domain/model";
 import { timelineSheet } from "./timelineStyles";
 
 type Stop = () => void;
@@ -24,7 +26,9 @@ interface Marker {
   key: string;
   text: string;
   summary: string;
-  element: Element;
+  element?: Element;
+  messageId?: string;
+  turnKey?: string;
   y: number;
   dot?: HTMLButtonElement;
 }
@@ -33,6 +37,9 @@ interface ScrollMetrics {
   height: number;
   scrollTop: number;
   scrollHeight: number;
+  maxScroll: number;
+  logicalScroll: number;
+  reverse: boolean;
 }
 interface PressState {
   dot: HTMLButtonElement;
@@ -50,6 +57,20 @@ const CLICK_SUPPRESS_MS = 450;
 const TOOLTIP_ID = "local-chat-export-timeline-tip";
 const HELP_ID = "local-chat-export-timeline-help";
 const CLEANUP_KEY = Symbol.for("local.chat-session-export.timeline.cleanup");
+const MESSAGE_PARAM = "message";
+interface TimelineSourceTurn {
+  id: string;
+  stableId: boolean;
+  text: string;
+  element?: Element;
+  messageId?: string;
+  turnKey?: string;
+}
+interface ApiHistoryState {
+  captured: Captured;
+  records: Message[];
+  loading?: AbortController;
+}
 
 let ui: TimelineUI | null = null;
 let markers: Marker[] = [];
@@ -66,6 +87,8 @@ let press: PressState | null = null;
 let pressTimer: number | null = null;
 let suppressClickUntil = 0;
 let cleanupGlobal: Stop | null = null;
+let apiHistory: ApiHistoryState | null = null;
+let navigationToken = 0;
 
 const clamp = (value: number, low: number, high: number) =>
   Math.min(high, Math.max(low, value));
@@ -173,6 +196,121 @@ function writeStars() {
   }
 }
 
+function contentText(content: ContentNode): string {
+  if ("text" in content) return content.text;
+  if (content.k === "br") return "\n";
+  return content.c.map(contentText).join(" ");
+}
+function apiUserTurns(): TimelineSourceTurn[] {
+  const records = apiHistory?.records ?? [];
+  return records
+    .filter((record) => record.role === "user")
+    .map((record) => ({
+      id: record.id,
+      stableId: true,
+      text: contentText(record.content).replace(/\s+/g, " ").trim(),
+      messageId: record.id,
+    }));
+}
+
+/**
+ * ChatGPT virtualizes long threads and only mounts 2-5 turns. Use the captured
+ * conversation payload for the complete loaded page, then hydrate older pages
+ * in the background through the same read-only pagination API the exporter uses.
+ * DOM scanning remains the fallback when capture is unavailable.
+ */
+function syncApiHistory(): void {
+  const current = capture?.current() ?? null;
+  if (!current) {
+    apiHistory?.loading?.abort();
+    apiHistory = null;
+    return;
+  }
+  if (apiHistory?.captured === current) return;
+  apiHistory?.loading?.abort();
+  const state: ApiHistoryState = {
+    captured: current,
+    records: current.root.records,
+  };
+  apiHistory = state;
+  if (!current.root.info.has_previous_page) return;
+  const controller = new AbortController();
+  state.loading = controller;
+  const check = () => {
+    if (controller.signal.aborted || capture?.current() !== current)
+      throw new Error("会话已切换。");
+  };
+  void loadHistory(
+    current,
+    capture!.request.bind(capture!),
+    location.origin,
+    controller.signal,
+    check,
+    () => {},
+  )
+    .then((records) => {
+      if (controller.signal.aborted || capture?.current() !== current) return;
+      state.records = records;
+      state.loading = undefined;
+      if (apiHistory === state) syncTimeline();
+    })
+    .catch(() => {
+      if (apiHistory === state) state.loading = undefined;
+    });
+}
+function sourceTurnsFrom(
+  domTurns: TimelineTurn[],
+  apiTurns: TimelineSourceTurn[],
+): TimelineSourceTurn[] {
+  if (!apiTurns.length) return domTurns;
+  const lookup = new Map<string, TimelineTurn>();
+  for (const turn of domTurns) {
+    if (turn.id) lookup.set(turn.id, turn);
+    if (turn.messageId) lookup.set(turn.messageId, turn);
+    if (turn.turnKey) lookup.set(turn.turnKey, turn);
+  }
+  const byText = new Map<string, TimelineTurn[]>();
+  for (const turn of domTurns) {
+    const group = byText.get(turn.text) || [];
+    group.push(turn);
+    byText.set(turn.text, group);
+  }
+  const used = new Set<TimelineTurn>();
+  const takeByText = (text: string) => {
+    const group = byText.get(text);
+    if (!group) return undefined;
+    const unused = group.findIndex((turn) => !used.has(turn));
+    if (unused < 0) return undefined;
+    return group.splice(unused, 1)[0];
+  };
+  const out: TimelineSourceTurn[] = apiTurns.map((turn) => {
+    const mounted = lookup.get(turn.id) || takeByText(turn.text);
+    if (mounted) {
+      used.add(mounted);
+      return {
+        ...turn,
+        element: mounted.element,
+        ...(mounted.turnKey ? { turnKey: mounted.turnKey } : {}),
+      };
+    }
+    return turn;
+  });
+  // Prompts sent after the conversation payload was captured are not in the
+  // API result yet. Append only unmatched prompts that come after a mounted
+  // API turn; unmatched windows with no anchor are usually older pages which
+  // the history request above will supply in the correct order.
+  let lastMatched = -1;
+  domTurns.forEach((turn, index) => {
+    if (used.has(turn)) lastMatched = index;
+  });
+  domTurns.forEach((turn, index) => {
+    if (used.has(turn) || lastMatched < 0 || index <= lastMatched) return;
+    if (out.some((existing) => existing.id === turn.id)) return;
+    out.push(turn);
+  });
+  return out;
+}
+
 function markerAriaLabel(marker: Marker, index: number): string {
   return `${starred.has(marker.key) ? "已收藏，" : ""}第 ${index + 1} 条提问：${marker.summary}`;
 }
@@ -251,31 +389,49 @@ function scrollMetrics(element: Element): ScrollMetrics {
   const parent = scrollParent(element);
   if (parent) {
     const rect = parent.getBoundingClientRect();
+    const height = rect.height;
+    const scrollHeight = parent.scrollHeight;
+    const maxScroll = Math.max(0, scrollHeight - height);
+    const reverse =
+      window.getComputedStyle(parent).flexDirection === "column-reverse";
+    const logicalScroll = reverse
+      ? clamp(parent.scrollTop + maxScroll, 0, maxScroll)
+      : clamp(parent.scrollTop, 0, maxScroll);
     return {
       top: rect.top,
-      height: rect.height,
+      height,
       scrollTop: parent.scrollTop,
-      scrollHeight: parent.scrollHeight,
+      scrollHeight,
+      maxScroll,
+      logicalScroll,
+      reverse,
     };
   }
   const scrolling = doc.scrollingElement || doc.documentElement;
+  const height =
+    window.innerHeight ||
+    doc.documentElement.getBoundingClientRect().height ||
+    768;
+  const scrollHeight =
+    scrolling.scrollHeight ||
+    doc.documentElement.scrollHeight ||
+    doc.body?.scrollHeight ||
+    0;
+  const maxScroll = Math.max(0, scrollHeight - height);
+  const scrollTop =
+    window.scrollY ||
+    scrolling.scrollTop ||
+    doc.documentElement.scrollTop ||
+    doc.body?.scrollTop ||
+    0;
   return {
     top: 0,
-    height:
-      window.innerHeight ||
-      doc.documentElement.getBoundingClientRect().height ||
-      768,
-    scrollTop:
-      window.scrollY ||
-      scrolling.scrollTop ||
-      doc.documentElement.scrollTop ||
-      doc.body?.scrollTop ||
-      0,
-    scrollHeight:
-      scrolling.scrollHeight ||
-      doc.documentElement.scrollHeight ||
-      doc.body?.scrollHeight ||
-      0,
+    height,
+    scrollTop,
+    scrollHeight,
+    maxScroll,
+    logicalScroll: clamp(scrollTop, 0, maxScroll),
+    reverse: false,
   };
 }
 function scrollParent(element: Element): Element | null {
@@ -300,14 +456,24 @@ function positionTrackToConversation() {
     if (ui.track.scrollTop !== 0) ui.track.scrollTop = 0;
     return;
   }
-  const metrics = scrollMetrics(markers[0].element);
-  const conversationMaxScroll = Math.max(
-    0,
-    metrics.scrollHeight - metrics.height,
-  );
-  const ratio = conversationMaxScroll
-    ? clamp(metrics.scrollTop / conversationMaxScroll, 0, 1)
-    : 0;
+  const allMounted = markers.every((marker) => marker.element?.isConnected);
+  let ratio = 0;
+  if (allMounted) {
+    const anchor = markers.find(
+      (marker) => marker.element?.isConnected,
+    )?.element;
+    if (anchor) {
+      const metrics = scrollMetrics(anchor);
+      ratio = metrics.maxScroll
+        ? clamp(metrics.logicalScroll / metrics.maxScroll, 0, 1)
+        : 0;
+    }
+  } else {
+    // Virtualized threads use evenly spaced marker positions, so mapping the
+    // raw scroll ratio could hide the active marker. Follow the active index.
+    const index = activeIndex >= 0 ? activeIndex : 0;
+    ratio = markers.length > 1 ? clamp(index / (markers.length - 1), 0, 1) : 0;
+  }
   const target = Math.round(ratio * maxScroll);
   if (Math.abs(ui.track.scrollTop - target) > 1) ui.track.scrollTop = target;
 }
@@ -325,24 +491,29 @@ function setActiveIndex(index: number) {
 }
 function updateActiveFromScroll() {
   if (!markers.length) return;
-  const metrics = scrollMetrics(markers[0].element);
-  const scrollable = metrics.scrollHeight > metrics.height + 2;
-  if (scrollable && metrics.scrollTop <= 1) {
-    setActiveIndex(0);
+  const live: { marker: Marker; index: number; element: Element }[] = [];
+  markers.forEach((marker, index) => {
+    if (marker.element?.isConnected)
+      live.push({ marker, index, element: marker.element });
+  });
+  if (!live.length) return;
+  const metrics = scrollMetrics(live[0].element);
+  const scrollable = metrics.maxScroll > 2;
+  if (scrollable && metrics.logicalScroll <= 1) {
+    setActiveIndex(live[0].index);
+    positionTrackToConversation();
     return;
   }
-  if (
-    scrollable &&
-    metrics.scrollTop + metrics.height >= metrics.scrollHeight - 2
-  ) {
+  if (scrollable && metrics.logicalScroll >= metrics.maxScroll - 2) {
     setActiveIndex(markers.length - 1);
+    positionTrackToConversation();
     return;
   }
   const reference = metrics.top + metrics.height * 0.55;
-  const tops = markers.map(
-    (marker) => marker.element.getBoundingClientRect().top,
-  );
-  setActiveIndex(activeTimelineMarker(tops, reference));
+  const tops = live.map((item) => item.element.getBoundingClientRect().top);
+  const local = activeTimelineMarker(tops, reference);
+  setActiveIndex(live[Math.max(0, local)]?.index ?? live[0].index);
+  positionTrackToConversation();
 }
 
 function updateGeometry() {
@@ -351,16 +522,26 @@ function updateGeometry() {
     ui.timeline.clientHeight ||
     ui.track.clientHeight ||
     Math.max(160, (window.innerHeight || 768) - 232);
-  const rects = markers.map((marker) => marker.element.getBoundingClientRect());
   const count = markers.length;
-  const firstTop = rects[0]?.top ?? 0;
-  const lastTop = rects[count - 1]?.top ?? 0;
-  const span = lastTop - firstTop;
-  const bases = markers.map((_, index) => {
+  const allMounted = markers.every(
+    (marker) => marker.element?.isConnected === true,
+  );
+  let bases = markers.map((_, index) => {
     if (count === 1) return 0.5;
-    if (!(span > 0)) return index / (count - 1);
-    return clamp((rects[index].top - firstTop) / span, 0, 1);
+    return index / (count - 1);
   });
+  if (allMounted) {
+    const rects = markers.map((marker) =>
+      marker.element!.getBoundingClientRect(),
+    );
+    const firstTop = rects[0]?.top ?? 0;
+    const lastTop = rects[count - 1]?.top ?? 0;
+    const span = lastTop - firstTop;
+    if (span > 0)
+      bases = markers.map((_, index) =>
+        clamp((rects[index].top - firstTop) / span, 0, 1),
+      );
+  }
   const layout = timelineLayout(bases, railHeight, PADDING, MIN_GAP);
   contentHeight = layout.contentHeight;
   ui.content.style.height = `${contentHeight}px`;
@@ -397,6 +578,9 @@ function clearMarkers() {
   conversationId = "";
   activeIndex = -1;
   contentHeight = 0;
+  navigationToken++;
+  apiHistory?.loading?.abort();
+  apiHistory = null;
   hideTooltip();
   if (ui) {
     ui.content.replaceChildren();
@@ -424,6 +608,156 @@ function scrollToMarker(element: Element) {
       inline: "nearest",
     });
   }
+}
+function scrollToRatio(index: number, count: number) {
+  const anchor = markers.find((marker) => marker.element?.isConnected)?.element;
+  const metrics = anchor ? scrollMetrics(anchor) : null;
+  if (!metrics || !metrics.maxScroll) return;
+  const ratio = count > 1 ? clamp(index / (count - 1), 0, 1) : 0;
+  const reduce =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const behavior: ScrollBehavior = reduce ? "auto" : "smooth";
+  const parent = anchor ? scrollParent(anchor) : null;
+  const logical = ratio * metrics.maxScroll;
+  if (parent) {
+    const top = metrics.reverse ? logical - metrics.maxScroll : logical;
+    try {
+      (parent as HTMLElement).scrollTo({ top, behavior });
+    } catch {
+      parent.scrollTop = top;
+    }
+  } else if (typeof window.scrollTo === "function") {
+    try {
+      window.scrollTo({ top: logical, behavior });
+    } catch {
+      // jsdom and embedded webviews may not implement programmatic scrolling.
+    }
+  }
+}
+function targetElement(targetId: string, targetText = ""): Element | null {
+  const turns = timelineTurns();
+  const found =
+    turns.find(
+      (turn) =>
+        turn.id === targetId ||
+        turn.messageId === targetId ||
+        turn.turnKey === targetId,
+    ) ||
+    (targetText ? turns.find((turn) => turn.text === targetText) : undefined);
+  return found?.element ?? null;
+}
+function cleanupMessageParam(targetId: string, originalPath: string) {
+  if (location.pathname !== originalPath) return;
+  try {
+    const u = new URL(location.href);
+    if (u.searchParams.get(MESSAGE_PARAM) !== targetId) return;
+    u.searchParams.delete(MESSAGE_PARAM);
+    history.replaceState(
+      history.state,
+      "",
+      u.pathname + (u.search || "") + u.hash,
+    );
+  } catch {
+    // A failed cleanup must not block navigation to the target.
+  }
+}
+function waitForTarget(
+  targetId: string,
+  targetText: string,
+  token: number,
+  originalPath: string,
+  timeoutMs: number,
+): Promise<Element | null> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let sightings = 0;
+    const check = () => {
+      if (token !== navigationToken || location.pathname !== originalPath) {
+        resolve(null);
+        return;
+      }
+      const found = targetElement(targetId, targetText);
+      if (found) {
+        sightings++;
+        if (sightings >= 2) {
+          resolve(found);
+          return;
+        }
+      } else {
+        sightings = 0;
+      }
+      if (Date.now() - started >= timeoutMs) {
+        resolve(null);
+        return;
+      }
+      window.setTimeout(check, 120);
+    };
+    window.setTimeout(check, 120);
+  });
+}
+function finishTarget(
+  found: Element,
+  token: number,
+  targetId: string,
+  targetText: string,
+  originalPath: string,
+) {
+  if (token !== navigationToken) return;
+  cleanupMessageParam(targetId, originalPath);
+  // Let React finish mounting the turn before centering it.
+  window.setTimeout(() => {
+    if (token !== navigationToken) return;
+    const live =
+      targetElement(targetId, targetText) || (found.isConnected ? found : null);
+    if (live) scrollToMarker(live);
+  }, 160);
+}
+function jumpToMarker(index: number) {
+  const marker = markers[index];
+  if (!marker) return;
+  const token = ++navigationToken;
+  const targetId = marker.messageId || marker.turnKey || "";
+  const targetText = marker.text;
+  const originalPath = location.pathname;
+  if (marker.element?.isConnected) {
+    scrollToMarker(marker.element);
+    return;
+  }
+  setActiveIndex(index);
+  const canRoute =
+    /^[a-f0-9-]{16,}$/i.test(targetId) && /\/c\/[a-z0-9-]+/i.test(originalPath);
+  if (!canRoute) {
+    scrollToRatio(index, markers.length);
+    return;
+  }
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set(MESSAGE_PARAM, targetId);
+    history.replaceState(null, "", u.pathname + u.search + u.hash);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+  } catch {
+    scrollToRatio(index, markers.length);
+    return;
+  }
+  void waitForTarget(targetId, targetText, token, originalPath, 7000).then(
+    (found) => {
+      if (token !== navigationToken) return;
+      cleanupMessageParam(targetId, originalPath);
+      if (found) {
+        finishTarget(found, token, targetId, targetText, originalPath);
+        return;
+      }
+      // Native routing can be unavailable during a page transition. Fall back
+      // to an approximate position, then bind and center the target once mounted.
+      scrollToRatio(index, markers.length);
+      window.setTimeout(() => {
+        if (token !== navigationToken) return;
+        const live = targetElement(targetId, targetText);
+        if (live) scrollToMarker(live);
+      }, 450);
+    },
+  );
 }
 
 function cancelPress() {
@@ -479,7 +813,7 @@ function bindTimelineEvents(
       return;
     }
     const marker = markerForKey(dot.dataset.timelineKey || "");
-    if (marker) scrollToMarker(marker.element);
+    if (marker) jumpToMarker(markers.indexOf(marker));
   };
   const onKeyDown = (event: Event) => {
     const keyEvent = event as KeyboardEvent;
@@ -509,7 +843,7 @@ function bindTimelineEvents(
     keyEvent.preventDefault();
     const next = markers[nextIndex];
     next.dot?.focus({ preventScroll: true });
-    scrollToMarker(next.element);
+    jumpToMarker(nextIndex);
   };
   const onContextMenu = (event: Event) => {
     if (closestDot(event.target)) event.preventDefault();
@@ -651,6 +985,9 @@ function teardownTimeline() {
   starred = new Set();
   activeIndex = -1;
   contentHeight = 0;
+  navigationToken++;
+  apiHistory?.loading?.abort();
+  apiHistory = null;
   hideTooltip();
   cancelPress();
   cancelScheduledFrame();
@@ -715,6 +1052,8 @@ export function setTimelineSuppressed(value: boolean) {
   if (value) {
     cancelPress();
     cancelScheduledFrame();
+    apiHistory?.loading?.abort();
+    if (apiHistory?.loading) apiHistory = null;
     applyVisibility();
   } else {
     syncTimeline();
@@ -729,7 +1068,10 @@ export function syncTimeline() {
     applyVisibility();
     return;
   }
-  const turns = timelineTurns();
+  syncApiHistory();
+  const domTurns = timelineTurns();
+  const apiTurns = apiUserTurns();
+  const turns = sourceTurnsFrom(domTurns, apiTurns);
   if (!turns.length) {
     if (markers.length || markersSignature) clearMarkers();
     applyVisibility();
@@ -749,7 +1091,9 @@ export function syncTimeline() {
       key: keys[index],
       text: turn.text,
       summary: summarizeTimelineText(turn.text),
-      element: turn.element,
+      element: turn.element?.isConnected ? turn.element : undefined,
+      ...(turn.messageId ? { messageId: turn.messageId } : {}),
+      ...(turn.turnKey ? { turnKey: turn.turnKey } : {}),
       y: 0,
     }));
     buildDots();
@@ -762,11 +1106,15 @@ export function syncTimeline() {
 
   let elementsChanged = false;
   markers.forEach((marker, index) => {
-    const turn: TimelineTurn | undefined = turns[index];
-    if (turn && marker.element !== turn.element) {
-      marker.element = turn.element;
+    const turn: TimelineSourceTurn | undefined = turns[index];
+    if (!turn) return;
+    const linked = turn.element?.isConnected ? turn.element : undefined;
+    if (marker.element !== linked) {
+      marker.element = linked;
       elementsChanged = true;
     }
+    marker.messageId = turn.messageId;
+    marker.turnKey = turn.turnKey;
   });
   refreshTheme();
   const becameVisible = applyVisibility();

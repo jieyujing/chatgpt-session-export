@@ -172,6 +172,116 @@ export interface TimelineTurn {
   stableId: boolean;
   text: string;
   element: Element;
+  messageId?: string;
+  turnKey?: string;
+}
+function normalizeTimelineText(node: Element): string {
+  let text = (node.textContent || "").replace(/\s+/g, " ").trim();
+  text = text.replace(/^(?:you\s+said|said|您说|你说)\s*[:：]?\s*/i, "");
+  return text;
+}
+function firstSearchMessageId(unit: Element | null, fallback: Element): string {
+  if (unit) {
+    const holder = unit.hasAttribute("data-chatgpt-search-message-ids")
+      ? unit
+      : unit.querySelector("[data-chatgpt-search-message-ids]");
+    const raw = holder?.getAttribute("data-chatgpt-search-message-ids") || "";
+    const id = raw.trim().split(/\s+/)[0];
+    if (id) return id;
+  }
+  const holder =
+    fallback.closest("[data-chatgpt-search-message-ids]") ||
+    fallback.querySelector("[data-chatgpt-search-message-ids]");
+  const raw = holder?.getAttribute("data-chatgpt-search-message-ids") || "";
+  const id = raw.trim().split(/\s+/)[0];
+  if (id) return id;
+  return (
+    fallback.getAttribute("data-message-id") ||
+    fallback.getAttribute("data-chatgpt-selection-message-id") ||
+    fallback
+      .closest("[data-chatgpt-selection-message-id]")
+      ?.getAttribute("data-chatgpt-selection-message-id") ||
+    ""
+  );
+}
+function activeThreadContainer(): Element | null {
+  if (typeof document.querySelectorAll !== "function") return null;
+  const containers = [...document.querySelectorAll(".thread-scroll-container")];
+  if (!containers.length) return null;
+  if (containers.length === 1) return containers[0];
+  const cid = /\/c\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(location.pathname)?.[1];
+  if (cid) {
+    const matching = containers.find((container) =>
+      [
+        ...container.querySelectorAll(
+          "[data-chatgpt-selection-conversation-id]",
+        ),
+      ].some(
+        (el) =>
+          el.getAttribute("data-chatgpt-selection-conversation-id") === cid,
+      ),
+    );
+    if (matching) return matching;
+  }
+  const visible = containers.filter((container) => {
+    const el = container as HTMLElement;
+    return (
+      el.clientHeight > 0 ||
+      el.offsetParent !== null ||
+      el.getBoundingClientRect().height > 0
+    );
+  });
+  return visible.at(-1) || containers.at(-1) || null;
+}
+/**
+ * ChatGPT's redesigned UI (2026) renders only a small virtualized window of
+ * turns. Selector support lives here so the timeline can still bind to the
+ * freshly mounted subset while API history supplies the full list.
+ */
+function newUiTimelineTurns(): TimelineTurn[] {
+  const thread = activeThreadContainer();
+  const root: ParentNode = thread || doc.querySelector("main") || doc;
+  const turns = [...root.querySelectorAll("[data-turn-key]")];
+  if (!turns.length) return [];
+  const cid = /\/c\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(location.pathname)?.[1];
+  const out: TimelineTurn[] = [];
+  turns.forEach((turn, index) => {
+    const bubble = turn.querySelector("[data-user-message-bubble]");
+    if (!bubble) return;
+    const owner = turn.querySelector(
+      "[data-chatgpt-selection-conversation-id]",
+    );
+    if (
+      cid &&
+      owner &&
+      owner.getAttribute("data-chatgpt-selection-conversation-id") !== cid
+    )
+      return;
+    const turnKey = turn.getAttribute("data-turn-key") || "";
+    const userUnit =
+      (bubble.closest(
+        '[data-chatgpt-search-unit-key$=":user"]',
+      ) as Element | null) ||
+      ([
+        ...turn.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]'),
+      ].find((unit) => unit.contains(bubble)) as Element | undefined) ||
+      null;
+    const messageId = firstSearchMessageId(userUnit, bubble);
+    const stable = Boolean(messageId || turnKey);
+    const id =
+      messageId ||
+      turnKey ||
+      (turn.getAttribute("data-turn-key") || "snapshot-" + index) + ":user";
+    out.push({
+      id,
+      stableId: stable,
+      text: normalizeTimelineText(bubble),
+      element: bubble,
+      ...(messageId ? { messageId } : {}),
+      ...(turnKey ? { turnKey } : {}),
+    });
+  });
+  return out;
 }
 /**
  * Lightweight scan for the conversation timeline: only user prompts are read,
@@ -179,7 +289,9 @@ export interface TimelineTurn {
  * mirrors what the page currently has loaded, just like the visible export.
  */
 function timelineTurns(): TimelineTurn[] {
-  const m = doc.querySelector("main");
+  const modern = newUiTimelineTurns();
+  if (modern.length) return modern;
+  const m = doc.querySelector("main") || activeThreadContainer();
   if (!m) return [];
   let nodes = [...m.querySelectorAll(scope)].filter(
     (n) =>
@@ -187,7 +299,7 @@ function timelineTurns(): TimelineTurn[] {
       !n.parentElement?.closest(scope),
   );
   if (!nodes.length)
-    nodes = [...m.querySelectorAll('[data-user-message-bubble="true"]')].filter(
+    nodes = [...m.querySelectorAll("[data-user-message-bubble]")].filter(
       (n) => !n.parentElement?.closest(scope),
     );
   return nodes.map((n, index) => {
@@ -205,13 +317,14 @@ function timelineTurns(): TimelineTurn[] {
         ":user";
     const body =
       n.querySelector(".whitespace-pre-wrap,[data-message-text]") || n;
-    let text = (body.textContent || "").replace(/\s+/g, " ").trim();
-    text = text.replace(/^(?:you\s+said|said|您说|你说)\s*[:：]?\s*/i, "");
     return {
       id,
       stableId: Boolean(directId || containerId),
-      text,
+      text: normalizeTimelineText(body),
       element: n,
+      ...(directId || containerId
+        ? { messageId: directId || containerId }
+        : {}),
     };
   });
 }
