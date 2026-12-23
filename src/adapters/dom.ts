@@ -104,6 +104,8 @@ function extract(n: Node): ContentNode | null {
   return { k, c: kids(), ...(href ? { href } : {}) };
 }
 function collect(): Message[] {
+  const modern = collectNewUiMessages();
+  if (modern.length) return modern;
   const m = doc.querySelector("main");
   if (!m) return [];
   const old = [...m.querySelectorAll(scope)].filter(
@@ -232,6 +234,121 @@ function activeThreadContainer(): Element | null {
     );
   });
   return visible.at(-1) || containers.at(-1) || null;
+}
+function newUiMessageIdentity(
+  role: Role,
+  unit: Element | null,
+  fallback: Element,
+  turnKey: string,
+  index: number,
+): { id: string; stableId: boolean } {
+  const searchId = firstSearchMessageId(unit, fallback);
+  const directId =
+    fallback.getAttribute("data-message-id") ||
+    fallback.closest("[data-message-id]")?.getAttribute("data-message-id") ||
+    "";
+  if (searchId || directId) return { id: searchId || directId, stableId: true };
+  // In the 2026 virtualized UI, data-turn-key is the turn-anchor (user)
+  // message UUID. Assistant search IDs are normally present in the per-unit
+  // registry; when absent, do not mistake data-response-body for an API ID.
+  if (role === "user" && turnKey) return { id: turnKey, stableId: true };
+  return {
+    id: `${turnKey || `snapshot-${index}`}:${role}`,
+    stableId: false,
+  };
+}
+/**
+ * New (2026) ChatGPT app-shell turns have no data-message-author-role or
+ * data-message-id. Collect the mounted window with the same IDs the API uses,
+ * otherwise export's branch verification cannot match the captured history.
+ */
+function collectNewUiMessages(): Message[] {
+  const thread = activeThreadContainer();
+  const root =
+    thread ||
+    doc.querySelector("[data-rail-chat-transcript]") ||
+    doc.querySelector("main");
+  if (!root) return [];
+  const turns = [...root.querySelectorAll("[data-turn-key]")];
+  if (!turns.length) return [];
+  const cid = /\/c\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(location.pathname)?.[1];
+  const out: Message[] = [];
+  turns.forEach((turn) => {
+    const owner = turn.querySelector(
+      "[data-chatgpt-selection-conversation-id]",
+    );
+    if (
+      cid &&
+      owner &&
+      owner.getAttribute("data-chatgpt-selection-conversation-id") !== cid
+    )
+      return;
+    const turnKey = turn.getAttribute("data-turn-key") || "";
+    const userBubble = turn.querySelector("[data-user-message-bubble]");
+    if (userBubble) {
+      const userUnit =
+        (userBubble.closest(
+          '[data-chatgpt-search-unit-key$=":user"]',
+        ) as Element | null) ||
+        ([
+          ...turn.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]'),
+        ].find((unit) => unit.contains(userBubble)) as Element | undefined) ||
+        null;
+      const identity = newUiMessageIdentity(
+        "user",
+        userUnit,
+        userBubble,
+        turnKey,
+        out.length,
+      );
+      const body =
+        userBubble.querySelector(".whitespace-pre-wrap,[data-message-text]") ||
+        userBubble;
+      out.push({
+        ...identity,
+        role: "user",
+        source: "dom",
+        seq: null,
+        content: extract(body) || { k: "div", c: [] },
+        labels: [...body.querySelectorAll<HTMLImageElement>("img[alt]")]
+          .map((image) => image.alt.trim())
+          .filter(Boolean),
+        body,
+      });
+    }
+    const assistantUnit = turn.querySelector(
+      '[data-chatgpt-search-unit-key$=":assistant"]',
+    );
+    const assistantBody =
+      assistantUnit?.querySelector(
+        '[data-markdown-copy="contents"],[data-dil-response],[data-markdown-text-style="assistant-message"],.markdown',
+      ) ||
+      turn.querySelector(
+        '[data-markdown-text-style="assistant-message"],[data-markdown-copy="contents"],[data-dil-response],.markdown',
+      ) ||
+      assistantUnit ||
+      turn.querySelector("[data-response-body]");
+    if (!assistantBody) return;
+    const identity = newUiMessageIdentity(
+      "assistant",
+      assistantUnit as Element | null,
+      assistantBody,
+      turnKey,
+      out.length,
+    );
+    out.push({
+      ...identity,
+      role: "assistant",
+      source: "dom",
+      seq: null,
+      content: extract(assistantBody) || { k: "div", c: [] },
+      labels: [...assistantBody.querySelectorAll<HTMLImageElement>("img[alt]")]
+        .map((image) => image.alt.trim())
+        .filter(Boolean),
+      body: assistantBody,
+    });
+  });
+  return out;
 }
 /**
  * ChatGPT's redesigned UI (2026) renders only a small virtualized window of

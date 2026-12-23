@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.5.2
+// @version      0.5.3
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -2316,6 +2316,8 @@
     return { k, c: kids(), ...href ? { href } : {} };
   }
   function collect() {
+    const modern = collectNewUiMessages();
+    if (modern.length) return modern;
     const m = doc$3.querySelector("main");
     if (!m) return [];
     const old = [...m.querySelectorAll(scope)].filter(
@@ -2393,6 +2395,84 @@
       return el2.clientHeight > 0 || el2.offsetParent !== null || el2.getBoundingClientRect().height > 0;
     });
     return visible.at(-1) || containers.at(-1) || null;
+  }
+  function newUiMessageIdentity(role, unit, fallback, turnKey, index) {
+    const searchId = firstSearchMessageId(unit, fallback);
+    const directId = fallback.getAttribute("data-message-id") || fallback.closest("[data-message-id]")?.getAttribute("data-message-id") || "";
+    if (searchId || directId) return { id: searchId || directId, stableId: true };
+    if (role === "user" && turnKey) return { id: turnKey, stableId: true };
+    return {
+      id: `${turnKey || `snapshot-${index}`}:${role}`,
+      stableId: false
+    };
+  }
+  function collectNewUiMessages() {
+    const thread = activeThreadContainer();
+    const root2 = thread || doc$3.querySelector("[data-rail-chat-transcript]") || doc$3.querySelector("main");
+    if (!root2) return [];
+    const turns = [...root2.querySelectorAll("[data-turn-key]")];
+    if (!turns.length) return [];
+    const cid = /\/c\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(location.pathname)?.[1];
+    const out = [];
+    turns.forEach((turn) => {
+      const owner = turn.querySelector(
+        "[data-chatgpt-selection-conversation-id]"
+      );
+      if (cid && owner && owner.getAttribute("data-chatgpt-selection-conversation-id") !== cid)
+        return;
+      const turnKey = turn.getAttribute("data-turn-key") || "";
+      const userBubble = turn.querySelector("[data-user-message-bubble]");
+      if (userBubble) {
+        const userUnit = userBubble.closest(
+          '[data-chatgpt-search-unit-key$=":user"]'
+        ) || [
+          ...turn.querySelectorAll('[data-chatgpt-search-unit-key$=":user"]')
+        ].find((unit) => unit.contains(userBubble)) || null;
+        const identity2 = newUiMessageIdentity(
+          "user",
+          userUnit,
+          userBubble,
+          turnKey,
+          out.length
+        );
+        const body = userBubble.querySelector(".whitespace-pre-wrap,[data-message-text]") || userBubble;
+        out.push({
+          ...identity2,
+          role: "user",
+          source: "dom",
+          seq: null,
+          content: extract(body) || { k: "div", c: [] },
+          labels: [...body.querySelectorAll("img[alt]")].map((image) => image.alt.trim()).filter(Boolean),
+          body
+        });
+      }
+      const assistantUnit = turn.querySelector(
+        '[data-chatgpt-search-unit-key$=":assistant"]'
+      );
+      const assistantBody = assistantUnit?.querySelector(
+        '[data-markdown-copy="contents"],[data-dil-response],[data-markdown-text-style="assistant-message"],.markdown'
+      ) || turn.querySelector(
+        '[data-markdown-text-style="assistant-message"],[data-markdown-copy="contents"],[data-dil-response],.markdown'
+      ) || assistantUnit || turn.querySelector("[data-response-body]");
+      if (!assistantBody) return;
+      const identity = newUiMessageIdentity(
+        "assistant",
+        assistantUnit,
+        assistantBody,
+        turnKey,
+        out.length
+      );
+      out.push({
+        ...identity,
+        role: "assistant",
+        source: "dom",
+        seq: null,
+        content: extract(assistantBody) || { k: "div", c: [] },
+        labels: [...assistantBody.querySelectorAll("img[alt]")].map((image) => image.alt.trim()).filter(Boolean),
+        body: assistantBody
+      });
+    });
+    return out;
   }
   function newUiTimelineTurns() {
     const thread = activeThreadContainer();

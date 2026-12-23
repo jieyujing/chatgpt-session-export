@@ -1,10 +1,15 @@
-ChatGPT 单会话导出 0.5.2 — 验证记录
+ChatGPT 单会话导出 0.5.3 — 验证记录
 日期：2026-12-23
 
 npm run check
 - TypeScript: passed
 - Vite build: passed
-- Vitest: 15 test files passed; 152 tests passed
+- Vitest: 16 test files passed; 154 tests passed
+
+0.5.3 新版 ChatGPT DOM 导出适配
+- 新版虚拟化 DOM 采集使用 `data-chatgpt-search-message-ids` / `data-turn-key` 作为稳定消息 ID，不再使用 `data-response-body` 作为 API 消息 ID
+- 正确区分 user/assistant 角色，只采集当前会话的活动线程，忽略仍挂载的旧线程
+- Chromium 合成新版 DOM（无旧 `data-message-author-role` / `data-message-id`）：时间轴后台 `/messages` 请求 1 次；打开导出窗口自动采用 6 条历史（3 问 3 答），无分支不匹配错误，请求数仍为 1
 
 0.5.2 时间轴与导出共用历史
 - 时间轴后台分页与导出历史准备共用同一个任务：并发读取共享请求，结果缓存按已捕获的根响应复用
@@ -41,7 +46,7 @@ npm run check
 - caption/title 卡片、仅含强调标签的布局段落转为富文本；真实代码树与带语言代码块保持代码框
 - 标题区、评分卡按原始网页样式调整；用户提供的 17:12 导出副本仅保留 1 个真实代码块，零模板/HTML 标签泄漏
 
-可选浏览器检查：node scripts/verify-ui.mjs（0.4.2 基线回归，0.5.2 重新运行通过）
+可选浏览器检查：node scripts/verify-ui.mjs（0.4.2 基线回归，0.5.3 重新运行通过）
 - Chromium，编译后的真实 userscript，合成会话与拦截 API（不访问真实用户数据）
 - HTML / MD 实际下载通过；PNG 真实 html2canvas 渲染与文件签名通过
 - PNG 取消后 iframe 移除、迟到 canvas 释放、不额外下载、新任务成功
