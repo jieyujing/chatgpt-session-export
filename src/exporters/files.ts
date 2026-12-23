@@ -4,12 +4,7 @@ declare const html2canvas: (
 ) => Promise<HTMLCanvasElement>;
 import { htmlFile } from "./document";
 import type { ExportDocument } from "../domain/model";
-import {
-  planPages,
-  throwIfAborted,
-  withTimeout,
-  abortable,
-} from "../domain/operations";
+import { throwIfAborted, withTimeout, abortable } from "../domain/operations";
 const enc = new TextEncoder(),
   doc = document;
 const pngWidth = 900,
@@ -17,15 +12,51 @@ const pngWidth = 900,
   pngMaxHeight = 30000,
   pngPadding = 48,
   pngMinScale = 0.1,
-  pngSliceHeight = 2000;
+  pngSliceHeight = 2000,
+  pngMaxSliceHeight = 6000;
+function planLongSlices(
+  total: number,
+  intervals: [number, number][],
+): [number, number][] {
+  if (!Number.isFinite(total) || total <= 0) throw Error("无效图片尺寸。");
+  const merged: [number, number][] = [];
+  for (const [a0, b0] of [...intervals]
+    .map(
+      ([a, b]) =>
+        [Math.max(0, Math.min(total, a)), Math.max(0, Math.min(total, b))] as [
+          number,
+          number,
+        ],
+    )
+    .filter(([a, b]) => b > a)
+    .sort((a, b) => a[0] - b[0])) {
+    const last = merged[merged.length - 1];
+    if (last && a0 <= last[1]) last[1] = Math.max(last[1], b0);
+    else merged.push([a0, b0]);
+  }
+  const parts: [number, number][] = [];
+  let start = 0;
+  while (start < total) {
+    let end = Math.min(total, start + pngSliceHeight);
+    if (end < total) {
+      for (const [a, b] of merged) {
+        if (a < end && b > end) {
+          if (b - a <= pngMaxSliceHeight) {
+            end = a > start + 10 ? a : Math.min(total, b);
+          }
+          break;
+        }
+      }
+    }
+    if (end <= start) end = Math.min(total, start + pngSliceHeight);
+    parts.push([start, end]);
+    start = end;
+  }
+  return parts;
+}
 function longImageLayout(total: number, intervals: [number, number][]) {
   if (!Number.isFinite(total) || total <= 0) throw Error("无法计算图片高度。");
-  const parts = planPages(
-    total,
-    intervals,
-    pngSliceHeight,
-    Number.POSITIVE_INFINITY,
-  );
+  const parts = planLongSlices(total, intervals);
   const scale = Math.min(pngScale, (pngMaxHeight - pngPadding * 2) / total);
   if (scale < pngMinScale)
     throw Error("会话内容过长，无法生成单张 PNG 长图，请改用 HTML 或 PDF。");
@@ -255,4 +286,12 @@ function print(out: ExportDocument, name = out.title): void {
   }
 }
 
-export { pngFile, pngFiles, zipFiles, download, print, longImageLayout };
+export {
+  pngFile,
+  pngFiles,
+  zipFiles,
+  download,
+  print,
+  longImageLayout,
+  planLongSlices,
+};

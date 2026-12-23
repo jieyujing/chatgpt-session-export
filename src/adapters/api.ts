@@ -1,9 +1,4 @@
-import {
-  rawFor,
-  cleanBoxes,
-  cleanComponents,
-  cleanBadges,
-} from "../parser/components";
+import { rawFor, cleanBoxes, cleanBadges } from "../parser/components";
 import { type Message, type Page, mergePages } from "../domain/model";
 import { withTimeout, throwIfAborted } from "../domain/operations";
 export type Captured = {
@@ -25,6 +20,7 @@ export function decodePage(value: unknown): Page {
   const j = value as {
     messages?: any[];
     page_info?: { start_cursor?: unknown; has_previous_page?: unknown };
+    title?: unknown;
   };
   if (
     !j ||
@@ -52,20 +48,20 @@ export function decodePage(value: unknown): Page {
         source: "api",
         stableId: true,
         seq: null,
-        content: {
-          text: cleanBadges(cleanComponents(cleanBoxes(rawFor(m)))),
-          raw: true,
-        },
+        content: { text: cleanBadges(cleanBoxes(rawFor(m))), raw: true },
         labels: [],
       };
     });
   const cursor = j.page_info.start_cursor;
+  const title =
+    typeof j.title === "string" ? j.title.replace(/\s+/g, " ").trim() : "";
   return {
     records,
     info: {
       start_cursor: typeof cursor === "string" ? cursor : null,
       has_previous_page: j.page_info.has_previous_page,
     },
+    ...(title ? { title } : {}),
   };
 }
 export class FetchCapture {

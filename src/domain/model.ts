@@ -20,6 +20,7 @@ export interface ExportDocument {
 export interface Page {
   records: Message[];
   info: { start_cursor: string | null; has_previous_page: boolean };
+  title?: string;
 }
 export function messageKey(m: Message): string {
   return JSON.stringify([m.id, m.role, m.seq, m.content, m.labels]);

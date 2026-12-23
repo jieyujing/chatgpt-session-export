@@ -9,11 +9,17 @@ it("installs bundle on fixture, opens UI, selects answer, and hands MD to browse
     { url: "https://chatgpt.com/c/demo", runScripts: "outside-only" },
   );
   const w = dom.window;
-  const blobUrl = vi.fn(() => "blob:fixture");
+  w.document.title = "投屏功能只读分析 - ChatGPT";
+  const blobs: Blob[] = [];
+  const blobUrl = vi.fn((blob: Blob) => {
+    blobs.push(blob);
+    return "blob:fixture";
+  });
   const click = vi.fn();
   Object.assign(w, {
     fetch: vi.fn(),
     TextEncoder,
+    Blob,
     markdownit: require("markdown-it"),
     katex: require("katex"),
     texmath: require("markdown-it-texmath"),
@@ -38,6 +44,13 @@ it("installs bundle on fixture, opens UI, selects answer, and hands MD to browse
     button.click();
     expect(blobUrl).toHaveBeenCalledTimes(1);
     expect(click).toHaveBeenCalledTimes(1);
+    expect((click.mock.contexts[0] as HTMLAnchorElement).download).toMatch(
+      /投屏功能只读分析-.*\.md$/,
+    );
+    expect(
+      (click.mock.contexts[0] as HTMLAnchorElement).download,
+    ).not.toContain("会话记录");
+    expect(await blobs[0].text()).toContain("# 投屏功能只读分析");
     const all = [...shadow.querySelectorAll("button")].find(
       (b) => b.textContent === "选择已加载的全部回答",
     )!;
@@ -58,7 +71,7 @@ it("installs bundle on fixture, opens UI, selects answer, and hands MD to browse
     button.click();
     expect(click).toHaveBeenCalledTimes(2);
     expect((click.mock.contexts[1] as HTMLAnchorElement).download).toMatch(
-      /回答选段-.*-部分\.md$/,
+      /投屏功能只读分析-.*-部分\.md$/,
     );
   } finally {
     w.close();

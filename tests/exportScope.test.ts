@@ -23,15 +23,15 @@ const base = {
 };
 const date = new Date(2026, 0, 2, 0, 1);
 it.each([
-  ["whole", false, false, [0, 1, 2, 3], true, "会话记录"],
-  ["select", false, false, [0, 3], false, "问答选段"],
-  ["select", true, false, [0, 3], true, "问答选段"],
-  ["answers", false, false, [3], false, "回答选段"],
-  ["answers", false, true, [3], true, "回答选段"],
-  ["answers", true, true, [3], true, "回答选段"],
+  ["whole", false, false, [0, 1, 2, 3], true],
+  ["select", false, false, [0, 3], false],
+  ["select", true, false, [0, 3], true],
+  ["answers", false, false, [3], false],
+  ["answers", false, true, [3], true],
+  ["answers", true, true, [3], true],
 ] as const)(
   "keeps content and labels aligned for %s history=%s bulk=%s",
-  (mode, historyApplied, bulkAnswers, indices, partial, title) => {
+  (mode, historyApplied, bulkAnswers, indices, partial) => {
     const state = { ...base, mode, historyApplied, bulkAnswers };
     const preview = exportScope(state);
     expect(preview.partial).toBe(partial);
@@ -42,12 +42,30 @@ it.each([
     expect(out.ms).toEqual(indices.map((i) => messages[i]));
     expect(plan.questions).toBe(out.ms.filter((m) => m.role === "user").length);
     expect(plan.answers + plan.questions).toBe(indices.length);
-    expect(name).toBe(`ChatGPT-${title}-2026-01-02${partial ? "-部分" : ""}`);
-    expect(out.title).toBe(`ChatGPT ${title}`);
+    expect(name).toBe(`0-2026-01-02${partial ? "-部分" : ""}`);
+    expect(out.title).toBe("0");
     expect(out.meta.includes("部分记录")).toBe(partial);
     expect(out.meta).toContain(`${indices.length} 条`);
   },
 );
+it("uses the conversation title for the document title and file name", () => {
+  const p = exportScope({
+    ...base,
+    mode: "whole",
+    conversationTitle: "投屏功能只读分析 / 第2版",
+  });
+  const { out, name } = p.prepare!(date);
+  expect(out.title).toBe("投屏功能只读分析 / 第2版");
+  expect(name).toBe("投屏功能只读分析-第2版-2026-01-02-部分");
+});
+it("falls back to the first user message when the conversation title is empty", () => {
+  const p = exportScope({
+    ...base,
+    mode: "whole",
+    conversationTitle: "   ",
+  });
+  expect(p.prepare!(date).out.title).toBe("0");
+});
 it("blocks empty, stale, filtered and busy selections", () => {
   for (const state of [
     { selected: new Set<number>() },

@@ -5,7 +5,14 @@ import {
   scopeLabels,
   type ScopeMode,
 } from "../domain/exportScope";
-import { collect, streaming, pagemeta, route, state } from "../adapters/dom";
+import {
+  collect,
+  streaming,
+  conversationTitle,
+  pagemeta,
+  route,
+  state,
+} from "../adapters/dom";
 import { htmlFile, markdown, plain, labels } from "../exporters/document";
 import { pngFile, download, print } from "../exporters/files";
 import { capture, type Captured } from "../adapters/api";
@@ -180,6 +187,15 @@ function open() {
     render();
   });
   format.addEventListener("change", update);
+  function sessionTitle() {
+    const fromPage = conversationTitle();
+    const fromApi = apiRoot?.root.title || capture?.current()?.root.title || "";
+    const firstUser = ms.find((m) => m.role === "user");
+    const fromMessage = firstUser
+      ? plain(firstUser.content).replace(/\s+/g, " ").trim()
+      : "";
+    return fromPage || fromApi || fromMessage || "";
+  }
   function currentScope() {
     return exportScope({
       messages: ms,
@@ -187,6 +203,7 @@ function open() {
       selected,
       bulkAnswers,
       historyApplied: !!apiRoot,
+      conversationTitle: sessionTitle(),
       busy,
       printPreview: format.value === "PDF",
     });

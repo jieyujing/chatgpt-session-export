@@ -263,9 +263,16 @@
     }
     return out.join("\n");
   }
-  const svgTags = new Set(
-    "g defs rect circle ellipse line polyline polygon path tspan textpath title desc style lineargradient radialgradient stop clippath mask pattern use symbol filter fedropshadow fegaussianblur foreignobject image".split(" ")
-  );
+  const iconGlyphs = {
+    "arrow-down": "↓",
+    "arrow-up": "↑",
+    "arrow-left": "←",
+    "arrow-right": "→",
+    "chevron-down": "⌄",
+    "chevron-up": "⌃",
+    "chevron-left": "‹",
+    "chevron-right": "›"
+  };
   function readTag(s, i) {
     if (s[i] !== "<") return null;
     let j = i + 1;
@@ -275,12 +282,15 @@
     if (j === start) return null;
     const name = s.slice(start, j).toLowerCase();
     let quote = "";
+    let braces = 0;
     for (; j < s.length; j++) {
       const c = s[j];
       if (quote) {
         if (c === quote) quote = "";
-      } else if (c === '"' || c === "'") quote = c;
-      else if (c === ">") {
+      } else if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "{") braces++;
+      else if (c === "}" && braces > 0) braces--;
+      else if (c === ">" && braces === 0) {
         const raw = s.slice(i, j + 1);
         return {
           name,
@@ -288,7 +298,7 @@
           selfClosing: /\/\s*>$/.test(raw),
           end: j + 1
         };
-      } else if (c === "<") return null;
+      } else if (c === "<" && braces === 0) return null;
     }
     return null;
   }
@@ -310,6 +320,11 @@
         const open2 = line.match(/^ {0,3}(`{3,}|~{3,})/);
         if (open2) {
           fence = open2[1];
+          out += line + (nl === -1 ? "" : "\n");
+          i = nl === -1 ? s.length : nl + 1;
+          continue;
+        }
+        if (/^(?: {4}|\t)/.test(line)) {
           out += line + (nl === -1 ? "" : "\n");
           i = nl === -1 ? s.length : nl + 1;
           continue;
@@ -344,7 +359,7 @@
             i = tag.end;
             continue;
           }
-          if (svgDepth > 0 && svgTags.has(tag.name)) {
+          if (svgDepth > 0) {
             if (tag.name === "style" && !tag.closing && !tag.selfClosing) {
               const rest = s.slice(tag.end);
               const close = /<\/style\s*>/i.exec(rest);
@@ -391,6 +406,710 @@
       out += s[i++];
     }
     return out;
+  }
+  const svgAttrMap = {
+    fillOpacity: "fill-opacity",
+    fillRule: "fill-rule",
+    strokeWidth: "stroke-width",
+    strokeLinecap: "stroke-linecap",
+    strokeLinejoin: "stroke-linejoin",
+    strokeMiterlimit: "stroke-miterlimit",
+    strokeDasharray: "stroke-dasharray",
+    strokeDashoffset: "stroke-dashoffset",
+    strokeOpacity: "stroke-opacity",
+    fontSize: "font-size",
+    fontFamily: "font-family",
+    fontWeight: "font-weight",
+    fontStyle: "font-style",
+    textAnchor: "text-anchor",
+    dominantBaseline: "dominant-baseline",
+    alignmentBaseline: "alignment-baseline",
+    letterSpacing: "letter-spacing",
+    wordSpacing: "word-spacing",
+    baselineShift: "baseline-shift",
+    stopColor: "stop-color",
+    stopOpacity: "stop-opacity",
+    clipPath: "clip-path",
+    clipRule: "clip-rule",
+    colorInterpolation: "color-interpolation",
+    colorInterpolationFilters: "color-interpolation-filters",
+    floodColor: "flood-color",
+    floodOpacity: "flood-opacity",
+    lightingColor: "lighting-color",
+    markerStart: "marker-start",
+    markerMid: "marker-mid",
+    markerEnd: "marker-end",
+    vectorEffect: "vector-effect",
+    paintOrder: "paint-order",
+    shapeRendering: "shape-rendering",
+    textRendering: "text-rendering",
+    imageRendering: "image-rendering",
+    pointerEvents: "pointer-events",
+    xlinkHref: "xlink:href",
+    xmlSpace: "xml:space",
+    className: "class",
+    tabIndex: "tabindex",
+    xChannelSelector: "x-channel-selector",
+    yChannelSelector: "y-channel-selector",
+    markerWidth: "markerWidth",
+    markerHeight: "markerHeight",
+    markerUnits: "markerUnits",
+    refX: "refX",
+    refY: "refY",
+    gradientUnits: "gradientUnits",
+    gradientTransform: "gradientTransform",
+    patternUnits: "patternUnits",
+    patternContentUnits: "patternContentUnits",
+    patternTransform: "patternTransform",
+    clipPathUnits: "clipPathUnits",
+    maskUnits: "maskUnits",
+    maskContentUnits: "maskContentUnits",
+    filterUnits: "filterUnits",
+    primitiveUnits: "primitiveUnits",
+    spreadMethod: "spreadMethod",
+    stdDeviation: "stdDeviation",
+    baseFrequency: "baseFrequency",
+    numOctaves: "numOctaves",
+    stitchTiles: "stitchTiles",
+    surfaceScale: "surfaceScale",
+    specularConstant: "specularConstant",
+    specularExponent: "specularExponent",
+    limitingConeAngle: "limitingConeAngle",
+    pointsAtX: "pointsAtX",
+    pointsAtY: "pointsAtY",
+    pointsAtZ: "pointsAtZ",
+    kernelUnitLength: "kernelUnitLength",
+    tableValues: "tableValues",
+    startOffset: "startOffset",
+    textLength: "textLength",
+    lengthAdjust: "lengthAdjust",
+    preserveAspectRatio: "preserveAspectRatio"
+  };
+  const escAttr = (s) => s.replace(
+    /[&<>"]/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] || c
+  );
+  function parseTagAttributes(body) {
+    const attrs = [];
+    let i = 0;
+    while (i < body.length) {
+      while (i < body.length && /[\s/]/.test(body[i])) i++;
+      if (i >= body.length) break;
+      const start = i;
+      while (i < body.length && !/[\s=/>]/.test(body[i])) i++;
+      if (i === start) {
+        i++;
+        continue;
+      }
+      const name = body.slice(start, i);
+      while (i < body.length && /\s/.test(body[i])) i++;
+      if (body[i] !== "=") {
+        attrs.push({ name, value: null, expression: false });
+        continue;
+      }
+      i++;
+      while (i < body.length && /\s/.test(body[i])) i++;
+      if (i >= body.length) {
+        attrs.push({ name, value: "", expression: false });
+        break;
+      }
+      const c = body[i];
+      if (c === '"' || c === "'") {
+        i++;
+        const valueStart = i;
+        while (i < body.length && body[i] !== c) {
+          if (body[i] === "\\" && i + 1 < body.length) i++;
+          i++;
+        }
+        attrs.push({
+          name,
+          value: body.slice(valueStart, i),
+          expression: false
+        });
+        if (body[i] === c) i++;
+      } else if (c === "{") {
+        let depth = 0, quote = "";
+        const valueStart = i + 1;
+        for (; i < body.length; i++) {
+          const ch = body[i];
+          if (quote) {
+            if (ch === quote) quote = "";
+            continue;
+          }
+          if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+            continue;
+          }
+          if (ch === "{") depth++;
+          else if (ch === "}") {
+            depth--;
+            if (depth === 0) {
+              i++;
+              break;
+            }
+          }
+        }
+        attrs.push({
+          name,
+          value: body.slice(valueStart, Math.max(valueStart, i - 1)),
+          expression: true
+        });
+      } else {
+        const valueStart = i;
+        while (i < body.length && !/\s/.test(body[i])) i++;
+        attrs.push({
+          name,
+          value: body.slice(valueStart, i),
+          expression: false
+        });
+      }
+    }
+    return attrs;
+  }
+  function splitTopLevel(s, separator) {
+    const parts = [];
+    let start = 0, quote = "", parens = 0, brackets = 0, braces = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = "";
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") {
+        quote = c;
+        continue;
+      }
+      if (c === "(") parens++;
+      else if (c === ")") parens = Math.max(0, parens - 1);
+      else if (c === "[") brackets++;
+      else if (c === "]") brackets = Math.max(0, brackets - 1);
+      else if (c === "{") braces++;
+      else if (c === "}") braces = Math.max(0, braces - 1);
+      else if (c === separator && parens === 0 && brackets === 0 && braces === 0) {
+        parts.push(s.slice(start, i));
+        start = i + 1;
+      }
+    }
+    parts.push(s.slice(start));
+    return parts;
+  }
+  function unquoteExpression(expr) {
+    const s = expr.trim();
+    if (s.length >= 2) {
+      const first = s[0], last = s[s.length - 1];
+      if (first === '"' && last === '"' || first === "'" && last === "'" || first === "`" && last === "`")
+        return s.slice(1, -1);
+    }
+    return s;
+  }
+  const cssLengthProperties = new Set(
+    "font-size stroke-width stroke-dashoffset stroke-miterlimit letter-spacing word-spacing width height min-width max-width min-height max-height margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left gap row-gap column-gap top right bottom left inset border-radius border-width outline-width border-top-width border-right-width border-bottom-width border-left-width border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius".split(" ")
+  );
+  function styleExpressionToCss(expr) {
+    const s = expr.trim();
+    if (!s) return "";
+    if (s.startsWith('"') || s.startsWith("'") || s.startsWith("`"))
+      return unquoteExpression(s);
+    if (!s.startsWith("{") || !s.endsWith("}")) return unquoteExpression(s);
+    const declarations = [];
+    for (const part of splitTopLevel(s.slice(1, -1), ",")) {
+      const colon = part.indexOf(":");
+      if (colon < 0) continue;
+      const key = unquoteExpression(part.slice(0, colon)).trim();
+      if (!key || /[{}\[\]]/.test(key)) continue;
+      const prop = key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+      let value = unquoteExpression(part.slice(colon + 1));
+      if (!value || value === "undefined" || value === "null") continue;
+      if (/^-?\d+(?:\.\d+)?$/.test(value) && cssLengthProperties.has(prop))
+        value += "px";
+      declarations.push(prop + ":" + value);
+    }
+    return declarations.join(";");
+  }
+  function normalizeSvgTag(raw, tag) {
+    if (tag.closing) return "</" + tag.name + ">";
+    const body = raw.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "");
+    let out = "<" + tag.name;
+    for (const attr of parseTagAttributes(body)) {
+      const name = svgAttrMap[attr.name] || attr.name;
+      if (attr.value === null) {
+        out += " " + name;
+        continue;
+      }
+      let value = attr.value;
+      if (attr.expression) {
+        if (name === "style") {
+          value = styleExpressionToCss(value);
+          if (!value) continue;
+        } else {
+          value = unquoteExpression(value);
+          if (!value || value === "undefined" || value === "null") continue;
+        }
+      }
+      out += " " + name + '="' + escAttr(value) + '"';
+    }
+    return out + (tag.selfClosing ? " />" : ">");
+  }
+  function componentMarkup(raw) {
+    let out = "", i = 0, svgDepth = 0;
+    while (i < raw.length) {
+      if (raw[i] !== "<") {
+        out += raw[i++];
+        continue;
+      }
+      const tag = readTag(raw, i);
+      if (!tag) {
+        out += raw[i++];
+        continue;
+      }
+      const rawTag = raw.slice(i, tag.end);
+      const name = tag.name;
+      if (name === "svg") {
+        if (tag.closing) svgDepth = Math.max(0, svgDepth - 1);
+        else if (!tag.selfClosing) svgDepth++;
+        out += normalizeSvgTag(rawTag, tag);
+        i = tag.end;
+        continue;
+      }
+      if (name === "style" && !tag.closing && !tag.selfClosing) {
+        const rest = raw.slice(tag.end);
+        const close = /<\/style\s*>/i.exec(rest);
+        const end = close ? tag.end + close.index + close[0].length : raw.length;
+        out += normalizeSvgTag(rawTag, tag) + raw.slice(tag.end, close ? tag.end + close.index : raw.length) + (close ? "</style>" : "");
+        i = end;
+        continue;
+      }
+      if (svgDepth > 0) {
+        out += normalizeSvgTag(rawTag, tag);
+        i = tag.end;
+        continue;
+      }
+      if (name === "card") {
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-card"></span>' : '<span class="genui-card">';
+        i = tag.end;
+        continue;
+      }
+      if (name === "spacer") {
+        if (!tag.closing) out += '<span class="genui-spacer"></span>';
+        i = tag.end;
+        continue;
+      }
+      if (name === "br") {
+        if (!tag.closing) out += "<br>";
+        i = tag.end;
+        continue;
+      }
+      if (["box", "row", "col", "column", "stack", "list", "list-item"].includes(
+        name
+      )) {
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-' + name + '"></span>' : '<span class="genui-' + name + '">';
+        i = tag.end;
+        continue;
+      }
+      if (name === "text" || name === "caption") {
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-text"></span>' : '<span class="genui-text">';
+        i = tag.end;
+        continue;
+      }
+      if (name === "badge") {
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-badge"></span>' : '<span class="genui-badge">';
+        i = tag.end;
+        continue;
+      }
+      if (name === "icon") {
+        if (!tag.closing && !tag.selfClosing) {
+          const attrs = parseTagAttributes(
+            rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "")
+          );
+          const iconName = unquoteExpression(
+            attrs.find((a) => a.name === "name")?.value || ""
+          );
+          const glyph = iconGlyphs[iconName];
+          if (glyph) out += '<span class="genui-icon">' + glyph + "</span>";
+        }
+        i = tag.end;
+        continue;
+      }
+      if (name === "divider") {
+        if (!tag.closing) out += "<br>";
+        i = tag.end;
+        continue;
+      }
+      if (name === "chart" || name === "asyncimagegroup") {
+        if (!tag.closing)
+          out += '<span class="genui-placeholder">' + (name === "chart" ? "[图表未导出]" : "[图片未导出]") + "</span>";
+        i = tag.end;
+        continue;
+      }
+      out += rawTag;
+      i = tag.end;
+    }
+    return out;
+  }
+  const droppedComponentTags = new Set(
+    "script iframe object embed link meta base form input button textarea select option video audio canvas img image noscript template frame frameset applet animate set animatemotion animatetransform discard handler".split(" ")
+  );
+  const allowedComponentTags = new Set(
+    "span div p br strong em b i code pre ul ol li blockquote table thead tbody tfoot tr th td h1 h2 h3 h4 h5 h6 hr sub sup del s kbd a svg g defs rect circle ellipse line polyline polygon path text tspan textpath title desc style lineargradient radialgradient stop clippath mask pattern use symbol filter fedropshadow fegaussianblur feblend fecolormatrix fecomponenttransfer fecomposite feconvolvematrix fediffuselighting fedisplacementmap fedistantlight feflood femerge femergenode femorphology feoffset fepointlight fespecularlighting fespotlight fetile feturbulence marker foreignobject".split(" ")
+  );
+  function sanitizeCss(css) {
+    return css.replace(/@import[\s\S]*?(?:;|$)/gi, "").replace(/expression\s*\(/gi, "(").replace(/javascript\s*:/gi, "").replace(/-moz-binding\s*:[^;]*;?/gi, "").replace(/behavior\s*:[^;]*;?/gi, "").replace(/url\s*\(\s*([^)]*)\)/gi, (full, inner) => {
+      const value = inner.trim();
+      return value.startsWith("#") || value.startsWith('"#') || value.startsWith("'#") ? full : "none";
+    });
+  }
+  function sanitizeComponentTree(parent) {
+    for (const node of [...parent.childNodes]) {
+      if (node.nodeType === 3) continue;
+      if (node.nodeType !== 1) {
+        node.remove();
+        continue;
+      }
+      const el = node;
+      const tag = el.tagName.toLowerCase();
+      if (droppedComponentTags.has(tag)) {
+        el.remove();
+        continue;
+      }
+      if (!allowedComponentTags.has(tag)) {
+        sanitizeComponentTree(el);
+        while (el.firstChild) parent.insertBefore(el.firstChild, el);
+        el.remove();
+        continue;
+      }
+      for (const attr of [...el.attributes]) {
+        const name = attr.name.toLowerCase();
+        const value = attr.value;
+        if (name.startsWith("on") || [
+          "srcdoc",
+          "formaction",
+          "action",
+          "src",
+          "srcset",
+          "poster",
+          "data"
+        ].includes(name)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === "href" || name === "xlink:href") {
+          const v = value.trim();
+          if (!v.startsWith("#") && !(tag === "a" && /^https?:\/\//i.test(v)))
+            el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === "style") {
+          const css = sanitizeCss(value);
+          if (css.trim()) el.setAttribute(attr.name, css);
+          else el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === "class" || name === "id" || name === "role" || name === "xmlns" || name === "xmlns:xlink" || name.startsWith("data-") || name.startsWith("aria-"))
+          continue;
+        if (name.includes("{") || name.includes("}") || /javascript:/i.test(value) || /url\s*\(/i.test(value) && !/url\s*\(\s*['"]?#/i.test(value)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+      }
+      if (tag === "a") {
+        const href = el.getAttribute("href") || "";
+        if (/^https?:\/\//i.test(href)) {
+          el.setAttribute("target", "_blank");
+          el.setAttribute("rel", "noreferrer noopener");
+        }
+      }
+      if (tag === "style") el.textContent = sanitizeCss(el.textContent || "");
+      sanitizeComponentTree(el);
+    }
+  }
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function rewriteUrlRefs(value, ids) {
+    if (!ids.size || !value.includes("url(")) return value;
+    return value.replace(
+      /url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)/g,
+      (full, quote, id) => ids.has(id) ? "url(" + quote + "#" + ids.get(id) + quote + ")" : full
+    );
+  }
+  function rewriteCssSelectorIds(selector, ids) {
+    let out = selector;
+    for (const [oldId, newId] of ids)
+      out = out.replace(
+        new RegExp("#" + escapeRegExp(oldId) + "(?![\\w-])", "g"),
+        "#" + newId
+      );
+    return out;
+  }
+  function splitCssSelectorList(selectorList) {
+    return splitTopLevel(selectorList, ",");
+  }
+  function findCssBoundary(s, start, targets) {
+    let quote = "";
+    for (let i = start; i < s.length; i++) {
+      const c = s[i];
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = "";
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        quote = c;
+        continue;
+      }
+      if (c === "/" && s[i + 1] === "*") {
+        const end = s.indexOf("*/", i + 2);
+        i = end < 0 ? s.length : end + 1;
+        continue;
+      }
+      if (targets.includes(c)) return i;
+    }
+    return -1;
+  }
+  function findCssBlockEnd(s, open2) {
+    let depth = 0, quote = "";
+    for (let i = open2; i < s.length; i++) {
+      const c = s[i];
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = "";
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        quote = c;
+        continue;
+      }
+      if (c === "/" && s[i + 1] === "*") {
+        const end = s.indexOf("*/", i + 2);
+        i = end < 0 ? s.length : end + 1;
+        continue;
+      }
+      if (c === "{") depth++;
+      else if (c === "}") {
+        depth--;
+        if (depth === 0) return i;
+      }
+    }
+    return -1;
+  }
+  function prefixCssSelectors(selectorList, prefix) {
+    return splitCssSelectorList(selectorList).map((raw) => {
+      let selector = raw.trim();
+      if (!selector) return "";
+      if (selector.startsWith("@")) return selector;
+      if (/^:root(?=$|[\s>+~.:#\[])/.test(selector))
+        selector = selector.replace(/^:root/, prefix);
+      else if (/^(?:html|body)(?=$|[\s>+~.:#\[])/.test(selector))
+        selector = selector.replace(/^(?:html|body)/, prefix);
+      else selector = prefix + " " + selector;
+      return selector;
+    }).filter(Boolean).join(",");
+  }
+  function scopeCss(css, prefix, ids) {
+    function transform(input) {
+      let out = "", i = 0;
+      while (i < input.length) {
+        const c = input[i];
+        if (/\s/.test(c)) {
+          out += c;
+          i++;
+          continue;
+        }
+        if (c === "/" && input[i + 1] === "*") {
+          const end2 = input.indexOf("*/", i + 2);
+          if (end2 < 0) return out + input.slice(i);
+          out += input.slice(i, end2 + 2);
+          i = end2 + 2;
+          continue;
+        }
+        if (c === "@") {
+          const boundary = findCssBoundary(input, i, "{;");
+          if (boundary < 0) {
+            out += input.slice(i);
+            break;
+          }
+          if (input[boundary] === ";") {
+            out += input.slice(i, boundary + 1);
+            i = boundary + 1;
+            continue;
+          }
+          const end2 = findCssBlockEnd(input, boundary);
+          if (end2 < 0) {
+            out += input.slice(i);
+            break;
+          }
+          const prelude = input.slice(i, boundary).trim();
+          const inner = input.slice(boundary + 1, end2);
+          const name = prelude.match(/^@([\w-]+)/)?.[1]?.toLowerCase() || "";
+          if ([
+            "media",
+            "supports",
+            "layer",
+            "container",
+            "document",
+            "scope"
+          ].includes(name))
+            out += prelude + "{" + transform(inner) + "}";
+          else out += prelude + "{" + rewriteUrlRefs(inner, ids) + "}";
+          i = end2 + 1;
+          continue;
+        }
+        const open2 = findCssBoundary(input, i, "{");
+        if (open2 < 0) {
+          out += input.slice(i);
+          break;
+        }
+        const end = findCssBlockEnd(input, open2);
+        if (end < 0) {
+          out += input.slice(i);
+          break;
+        }
+        const selector = rewriteCssSelectorIds(input.slice(i, open2), ids);
+        const body = rewriteUrlRefs(input.slice(open2 + 1, end), ids);
+        out += prefixCssSelectors(selector, prefix) + "{" + body + "}";
+        i = end + 1;
+      }
+      return out;
+    }
+    return transform(css);
+  }
+  function namespaceIds(root2, namespace) {
+    const ids = /* @__PURE__ */ new Map();
+    let counter = 0;
+    for (const el of root2.querySelectorAll("[id]")) {
+      const oldId = el.getAttribute("id");
+      if (!oldId) continue;
+      let newId = ids.get(oldId);
+      if (!newId) {
+        newId = namespace + "-id-" + counter++;
+        ids.set(oldId, newId);
+        el.setAttribute("id", newId);
+      } else {
+        el.setAttribute("id", namespace + "-id-" + counter++);
+      }
+    }
+    return ids;
+  }
+  function rewriteComponentRefs(root2, ids) {
+    if (!ids.size) return;
+    for (const el of root2.querySelectorAll("*")) {
+      for (const attr of [...el.attributes]) {
+        const name = attr.name.toLowerCase();
+        let value = attr.value;
+        if (name === "href" || name === "xlink:href") {
+          const id = value.trim().replace(/^#/, "");
+          if (value.trim().startsWith("#") && ids.has(id))
+            value = "#" + ids.get(id);
+        } else if (name === "aria-labelledby" || name === "aria-describedby") {
+          value = value.split(/\s+/).map((id) => ids.get(id) || id).join(" ");
+        } else if (name !== "id") {
+          value = rewriteUrlRefs(value, ids);
+        }
+        if (value !== attr.value) el.setAttribute(attr.name, value);
+      }
+    }
+  }
+  let componentCounter = 0;
+  function componentToHtml(raw) {
+    const markup = componentMarkup(raw);
+    if (typeof document === "undefined")
+      return cleanComponents(raw).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const tpl = document.createElement("template");
+    tpl.innerHTML = markup;
+    sanitizeComponentTree(tpl.content);
+    const scope2 = "genui-" + componentCounter++;
+    const ids = namespaceIds(tpl.content, scope2);
+    rewriteComponentRefs(tpl.content, ids);
+    for (const style2 of tpl.content.querySelectorAll("style"))
+      style2.textContent = scopeCss(style2.textContent || "", "." + scope2, ids);
+    return '<span class="genui-component ' + scope2 + '" data-genui-scope="' + scope2 + '">' + tpl.innerHTML + "</span>";
+  }
+  function readComponentBlock(s, start, open2) {
+    if (open2.selfClosing) return { end: open2.end, raw: s.slice(start, open2.end) };
+    let depth = 1, i = open2.end;
+    while (i < s.length) {
+      const lt = s.indexOf("<", i);
+      if (lt === -1) return null;
+      const tag = readTag(s, lt);
+      if (!tag) {
+        i = lt + 1;
+        continue;
+      }
+      if (tag.name === open2.name) {
+        if (tag.closing) {
+          depth--;
+          if (!depth) return { end: tag.end, raw: s.slice(start, tag.end) };
+        } else if (!tag.selfClosing) depth++;
+      }
+      i = tag.end;
+    }
+    return null;
+  }
+  function protectComponents(s) {
+    const html2 = /* @__PURE__ */ new Map();
+    let out = "", i = 0, fence = null;
+    while (i < s.length) {
+      const lineStart = i === 0 || s[i - 1] === "\n";
+      if (lineStart) {
+        const nl = s.indexOf("\n", i);
+        const line = s.slice(i, nl === -1 ? s.length : nl);
+        if (fence) {
+          out += line + (nl === -1 ? "" : "\n");
+          const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+          if (close && close[1][0] === fence[0] && close[1].length >= fence.length)
+            fence = null;
+          i = nl === -1 ? s.length : nl + 1;
+          continue;
+        }
+        const open2 = line.match(/^ {0,3}(`{3,}|~{3,})/);
+        if (open2) {
+          fence = open2[1];
+          out += line + (nl === -1 ? "" : "\n");
+          i = nl === -1 ? s.length : nl + 1;
+          continue;
+        }
+        if (/^(?: {4}|\t)/.test(line)) {
+          out += line + (nl === -1 ? "" : "\n");
+          i = nl === -1 ? s.length : nl + 1;
+          continue;
+        }
+      }
+      if (s[i] === "`") {
+        let ticks = 0;
+        while (s[i + ticks] === "`") ticks++;
+        let j = i + ticks;
+        while (j < s.length) {
+          if (s[j] !== "`") {
+            j++;
+            continue;
+          }
+          let close = 0;
+          while (s[j + close] === "`") close++;
+          if (close === ticks) break;
+          j += close;
+        }
+        const end = j < s.length ? j + ticks : i + ticks;
+        out += s.slice(i, end);
+        i = end;
+        continue;
+      }
+      if (s[i] === "<") {
+        const tag = readTag(s, i);
+        if (tag && !tag.closing && (tag.name === "card" || tag.name === "svg")) {
+          const block2 = readComponentBlock(s, i, tag);
+          if (block2) {
+            const key = "<genui-component-" + html2.size + ">";
+            html2.set(key, componentToHtml(block2.raw));
+            out += key;
+            i = block2.end;
+            continue;
+          }
+        }
+      }
+      out += s[i++];
+    }
+    return { text: out, html: html2 };
   }
   function cleanBadges(s) {
     let f = null;
@@ -504,29 +1223,6 @@
       parent.removeEventListener("abort", cancel);
     }
   }
-  function planPages(total, intervals, height = 1200, maxPages = 100) {
-    if (!Number.isFinite(total) || total <= 0 || height <= 10)
-      throw new Error("无效页面尺寸。");
-    const parts = [];
-    for (let start = 0; start < total; ) {
-      let end = Math.min(total, start + height);
-      if (end < total) {
-        let old;
-        do {
-          old = end;
-          for (const [a, b] of intervals)
-            if (a < end && b > end) end = Math.min(end, a);
-        } while (end < old);
-        if (end <= start + 10)
-          throw new Error("内容无法安全分页，请改用 HTML 或 PDF。");
-      }
-      parts.push([start, end]);
-      if (parts.length > maxPages)
-        throw new Error("图片超过 100 页，请分段选择或改用 HTML/PDF。");
-      start = end;
-    }
-    return parts;
-  }
   function endpoint(input, origin) {
     const u = new URL(input, origin);
     const m = u.pathname.match(
@@ -549,20 +1245,19 @@
         source: "api",
         stableId: true,
         seq: null,
-        content: {
-          text: cleanBadges(cleanComponents(cleanBoxes(rawFor(m)))),
-          raw: true
-        },
+        content: { text: cleanBadges(cleanBoxes(rawFor(m))), raw: true },
         labels: []
       };
     });
     const cursor = j.page_info.start_cursor;
+    const title = typeof j.title === "string" ? j.title.replace(/\s+/g, " ").trim() : "";
     return {
       records,
       info: {
         start_cursor: typeof cursor === "string" ? cursor : null,
         has_previous_page: j.page_info.has_previous_page
-      }
+      },
+      ...title ? { title } : {}
     };
   }
   class FetchCapture {
@@ -732,6 +1427,10 @@
       )
     );
   }
+  function contentText(n) {
+    if ("text" in n) return n.raw ? cleanComponents(n.text) : n.text;
+    return n.k === "br" ? " " : n.c.map(contentText).join("");
+  }
   function exportScope(state2) {
     const {
       messages,
@@ -739,6 +1438,7 @@
       selected,
       bulkAnswers,
       historyApplied,
+      conversationTitle: conversationTitle2,
       busy,
       printPreview
     } = state2;
@@ -749,9 +1449,13 @@
     const answers = records.length - questions;
     const partial = mode === "whole" || bulkAnswers || historyApplied;
     const ready = !busy && records.length > 0;
+    const firstUser = messages.find((m) => m.role === "user");
+    const fallbackTitle = firstUser ? contentText(firstUser.content).replace(/\s+/g, " ").trim() : "";
+    const title = Array.from(
+      (conversationTitle2 || "").replace(/\s+/g, " ").trim() || fallbackTitle || "ChatGPT 会话"
+    ).slice(0, 120).join("").trim() || "ChatGPT 会话";
     const action = printPreview ? "打开 PDF 打印预览" : partial ? "导出部分记录" : "导出选段";
     function prepare(date) {
-      const title = mode === "whole" ? "ChatGPT 会话记录" : questions === 0 ? "ChatGPT 回答选段" : "ChatGPT 问答选段";
       const label = partial ? "部分记录（历史完整性及分支未独立核实）" : "选段";
       const meta = `${label} · ${records.length} 条 · ${date.toLocaleString("zh-CN", { hour12: false })}`;
       const day = [
@@ -759,7 +1463,10 @@
         String(date.getMonth() + 1).padStart(2, "0"),
         String(date.getDate()).padStart(2, "0")
       ].join("-");
-      const name = `${title.replaceAll(" ", "-")}-${day}${partial ? "-部分" : ""}`;
+      const fileTitle = Array.from(
+        title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "")
+      ).slice(0, 80).join("").replace(/^-+|-+$/g, "") || "ChatGPT-会话";
+      const name = `${fileTitle}-${day}${partial ? "-部分" : ""}`;
       return { out: { title, meta, ms: records }, name };
     }
     return {
@@ -778,8 +1485,28 @@
     )
   );
   const avoid = 'script,style,noscript,svg,iframe,canvas,button,input,textarea,select,form,[role="button"],[aria-hidden="true"],[hidden],.sr-only,.visually-hidden';
+  function isDiagramSvg(el) {
+    if (el.closest('button,[role="button"],a[download]')) return false;
+    const labels2 = [
+      ...el.querySelectorAll("text, tspan, foreignObject, foreignobject")
+    ].map((n) => n.textContent || "").join("").trim();
+    if (labels2) return true;
+    const shapes = el.querySelectorAll(
+      "rect, circle, ellipse, line, polyline, polygon, path, use"
+    ).length;
+    const viewBox = (el.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+    const w = parseFloat(el.getAttribute("width") || "0");
+    const h = parseFloat(el.getAttribute("height") || "0");
+    const wide = viewBox.length === 4 && (viewBox[2] >= 64 || viewBox[3] >= 64) || w >= 64 || h >= 64;
+    if (!wide) return false;
+    return shapes >= 2 || viewBox.length === 4 && (viewBox[2] >= 200 || viewBox[3] >= 150);
+  }
   function extract(n) {
     if (n.nodeType === 3) return { text: n.nodeValue ?? "" };
+    if (n.nodeType === 1 && n.tagName.toLowerCase() === "svg") {
+      const svg = n;
+      return isDiagramSvg(svg) ? { text: svg.outerHTML, raw: true } : null;
+    }
     if (!(n instanceof HTMLElement) || n.matches(avoid)) return null;
     if (n.matches(".katex")) {
       const tex = n.querySelector(
@@ -868,6 +1595,18 @@
       '[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]'
     );
   }
+  function conversationTitle() {
+    const raw = doc$2.title.replace(/\s+/g, " ").trim();
+    if (raw) {
+      const cleaned = raw.replace(/\s*[-–—|]\s*(?:ChatGPT|OpenAI)\s*$/i, "").replace(/^(?:ChatGPT|OpenAI)\s*[-–—|]\s*/i, "").trim();
+      if (cleaned && !/^(?:ChatGPT|OpenAI)$/i.test(cleaned)) return cleaned;
+    }
+    const el = doc$2.querySelector(
+      '[data-testid="conversation-title"], [data-testid*="conversation-title"]'
+    );
+    const text = el?.textContent?.replace(/\s+/g, " ").trim() || "";
+    return text && !/^(?:ChatGPT|OpenAI)$/i.test(text) ? text : "";
+  }
   function pagemeta(ms) {
     const seq = ms.map((m) => m.seq), numbered = seq.length > 0 && seq.every((v) => Number.isSafeInteger(v));
     return {
@@ -890,8 +1629,10 @@
     return '<div class="code-block"><div class="code-toolbar"><span class="code-language">' + esc(language || "代码") + '</span><button type="button" class="copy-code" aria-label="复制代码">复制代码</button></div><pre><code' + (language ? ' class="language-' + esc(language) + '"' : "") + ">" + codeHtml + "</code></pre></div>";
   }
   let renderer;
+  let componentHtml;
   function renderRaw(s) {
-    s = cleanBadges(cleanComponents(cleanBoxes(s)));
+    const protectedComponents = protectComponents(s);
+    s = cleanBadges(cleanComponents(cleanBoxes(protectedComponents.text)));
     if (!renderer) {
       if (typeof markdownit !== "function" || typeof texmath !== "function" || typeof katex === "undefined")
         throw Error("渲染依赖不可用");
@@ -905,6 +1646,13 @@
         "chatgpt_component",
         (state2, silent) => {
           const src = state2.src.slice(state2.pos);
+          const component = src.match(/^<genui-component-(\d+)>/);
+          if (component) {
+            if (!silent)
+              state2.push("html_inline", "", 0).content = componentHtml?.get(component[0]) || "";
+            state2.pos += component[0].length;
+            return true;
+          }
           const m = src.match(/^<(Chart|AsyncImageGroup)\b[\s\S]*?\/>/i);
           if (m) {
             if (!silent)
@@ -922,7 +1670,12 @@
       renderer.renderer.rules.fence = (tokens, i) => codeBlockHtml(tokens[i].info || "", esc(tokens[i].content || "")) + "\n";
       renderer.renderer.rules.code_block = (tokens, i) => codeBlockHtml("", esc(tokens[i].content || "")) + "\n";
     }
-    return renderer.render(s);
+    componentHtml = protectedComponents.html;
+    try {
+      return renderer.render(s);
+    } finally {
+      componentHtml = void 0;
+    }
   }
   function html(n) {
     if ("text" in n && n.raw) return renderRaw(n.text);
@@ -942,7 +1695,7 @@
     return "<" + n.k + (n.href ? ' href="' + esc(n.href) + '" rel="noreferrer noopener"' : "") + ">" + n.c.map(html).join("") + "</" + n.k + ">";
   }
   function plain(n) {
-    return "text" in n ? n.text : n.k === "br" ? "\n" : n.c.map(plain).join("");
+    return "text" in n ? n.raw ? cleanBadges(cleanComponents(cleanBoxes(n.text))) : n.text : n.k === "br" ? "\n" : n.c.map(plain).join("");
   }
   const block = new Set(
     "div p pre blockquote ul ol li table h1 h2 h3 h4 h5 h6 hr".split(" ")
@@ -1031,7 +1784,7 @@
     const key = role === "user" ? "user" : "assistant";
     return '<span class="avatar avatar-' + key + '" data-role="' + key + '" role="img" aria-label="' + avatarNames[key] + '">' + avatarMarks[key] + "</span>";
   }
-  const style = ":root{color-scheme:light}*{box-sizing:border-box}body{max-width:900px;margin:36px auto;padding:0 24px;font:16px/1.65 system-ui,-apple-system,sans-serif;color:#142231;background:#fff;overflow-wrap:anywhere}h1{font-size:27px}small{color:#486076}article{margin:20px 0;padding:16px;border:1px solid #d6e0e9;border-radius:10px}article h1{font-size:26px}article h2{font-size:23px}article h3{font-size:21px}article h4{font-size:19px}article h5{font-size:18px}article h6{font-size:17px}pre{background:#f1f5f8;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;max-width:100%;width:100%;table-layout:fixed}td,th{border:1px solid #d6e0e9;padding:5px;text-align:left}blockquote{margin:8px 0;padding:0 12px;border-left:3px solid #a8bbce}a{color:#1b58a2}@page{size:A4;margin:16mm 13mm}@media print{body{margin:0;padding:0;max-width:none;font-size:10.5pt}article{border:none;margin:0 0 14pt;padding:0}h1,h2,h3{break-after:avoid-page}tr{break-inside:avoid-page}thead{display:table-header-group}}body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{display:flex;align-items:center;gap:6px;font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}.avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;color:#fff;overflow:hidden}.avatar svg{display:block;width:20px;height:20px}.avatar-user{background:#1b58a2}.avatar-assistant{background:#142231}.code-block{margin:12px 0;border:1px solid #d6e0e9;border-radius:8px;background:#f1f5f8;overflow:hidden}.code-toolbar{display:none}.js .code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #d6e0e9;background:#e7eef4;color:#486076;font-size:12px;line-height:1.4}.code-language{font-family:ui-monospace,monospace}.copy-code{appearance:none;border:1px solid #b9c9d6;border-radius:6px;background:#fff;color:#1b58a2;font:inherit;line-height:1.4;padding:2px 10px;cursor:pointer}.copy-code:hover{background:#eef4fa}.copy-code:focus-visible{outline:2px solid #1b58a2;outline-offset:1px}.copy-code.copied{color:#17604d;border-color:#8bb9a7}.code-block pre{margin:0;padding:12px;border-radius:0;background:transparent}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{.code-toolbar{display:none!important}.code-block{break-inside:avoid-page}article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}";
+  const style = ':root{color-scheme:light}*{box-sizing:border-box}body{max-width:900px;margin:36px auto;padding:0 24px;font:16px/1.65 system-ui,-apple-system,sans-serif;color:#142231;background:#fff;overflow-wrap:anywhere}h1{font-size:27px}small{color:#486076}article{margin:20px 0;padding:16px;border:1px solid #d6e0e9;border-radius:10px}article h1{font-size:26px}article h2{font-size:23px}article h3{font-size:21px}article h4{font-size:19px}article h5{font-size:18px}article h6{font-size:17px}pre{background:#f1f5f8;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;max-width:100%;width:100%;table-layout:fixed}td,th{border:1px solid #d6e0e9;padding:5px;text-align:left}blockquote{margin:8px 0;padding:0 12px;border-left:3px solid #a8bbce}a{color:#1b58a2}@page{size:A4;margin:16mm 13mm}@media print{body{margin:0;padding:0;max-width:none;font-size:10.5pt}article{border:none;margin:0 0 14pt;padding:0}h1,h2,h3{break-after:avoid-page}tr{break-inside:avoid-page}thead{display:table-header-group}}body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{display:flex;align-items:center;gap:6px;font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}.avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;color:#fff;overflow:hidden}.avatar svg{display:block;width:20px;height:20px}.avatar-user{background:#1b58a2}.avatar-assistant{background:#142231}.genui-component{display:block;max-width:100%}.genui-card{display:block;margin:14px 0;padding:16px;border:1px solid #e5e7eb;border-radius:16px;background:#fff;box-shadow:0 1px 2px #0000000a}.genui-card>svg,.genui-component>svg{display:block;max-width:100%;height:auto}.genui-card>svg{width:100%}.genui-component>svg[width="100%"]{width:100%}.genui-row,.genui-box{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.genui-col,.genui-column,.genui-stack,.genui-list{display:flex;flex-direction:column;gap:8px}.genui-list-item{display:block}.genui-badge{display:inline-block;padding:1px 7px;border-radius:999px;background:#eef4fa;color:#385269;font-size:12px;line-height:1.5}.genui-spacer{display:inline-block;width:.75em}.genui-card .genui-spacer{width:1em}.genui-icon{display:inline-block;line-height:1;color:#486076}.code-block{margin:12px 0;border:1px solid #d6e0e9;border-radius:8px;background:#f1f5f8;overflow:hidden}.code-toolbar{display:none}.js .code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #d6e0e9;background:#e7eef4;color:#486076;font-size:12px;line-height:1.4}.code-language{font-family:ui-monospace,monospace}.copy-code{appearance:none;border:1px solid #b9c9d6;border-radius:6px;background:#fff;color:#1b58a2;font:inherit;line-height:1.4;padding:2px 10px;cursor:pointer}.copy-code:hover{background:#eef4fa}.copy-code:focus-visible{outline:2px solid #1b58a2;outline-offset:1px}.copy-code.copied{color:#17604d;border-color:#8bb9a7}.code-block pre{margin:0;padding:12px;border-radius:0;background:transparent}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{.code-toolbar{display:none!important}.code-block{break-inside:avoid-page}.genui-card,.genui-component{break-inside:avoid-page}article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}';
   const script = [
     "(function(){",
     "  document.documentElement.classList.add('js');",
@@ -1086,15 +1839,40 @@
   }
   new TextEncoder();
   const doc$1 = document;
-  const pngWidth = 900, pngScale = 2, pngMaxHeight = 3e4, pngPadding = 48, pngMinScale = 0.1, pngSliceHeight = 2e3;
+  const pngWidth = 900, pngScale = 2, pngMaxHeight = 3e4, pngPadding = 48, pngMinScale = 0.1, pngSliceHeight = 2e3, pngMaxSliceHeight = 6e3;
+  function planLongSlices(total, intervals) {
+    if (!Number.isFinite(total) || total <= 0) throw Error("无效图片尺寸。");
+    const merged = [];
+    for (const [a0, b0] of [...intervals].map(
+      ([a, b]) => [Math.max(0, Math.min(total, a)), Math.max(0, Math.min(total, b))]
+    ).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0])) {
+      const last = merged[merged.length - 1];
+      if (last && a0 <= last[1]) last[1] = Math.max(last[1], b0);
+      else merged.push([a0, b0]);
+    }
+    const parts = [];
+    let start = 0;
+    while (start < total) {
+      let end = Math.min(total, start + pngSliceHeight);
+      if (end < total) {
+        for (const [a, b] of merged) {
+          if (a < end && b > end) {
+            if (b - a <= pngMaxSliceHeight) {
+              end = a > start + 10 ? a : Math.min(total, b);
+            }
+            break;
+          }
+        }
+      }
+      if (end <= start) end = Math.min(total, start + pngSliceHeight);
+      parts.push([start, end]);
+      start = end;
+    }
+    return parts;
+  }
   function longImageLayout(total, intervals) {
     if (!Number.isFinite(total) || total <= 0) throw Error("无法计算图片高度。");
-    const parts = planPages(
-      total,
-      intervals,
-      pngSliceHeight,
-      Number.POSITIVE_INFINITY
-    );
+    const parts = planLongSlices(total, intervals);
     const scale = Math.min(pngScale, (pngMaxHeight - pngPadding * 2) / total);
     if (scale < pngMinScale)
       throw Error("会话内容过长，无法生成单张 PNG 长图，请改用 HTML 或 PDF。");
@@ -1428,6 +2206,13 @@
       render();
     });
     format.addEventListener("change", update);
+    function sessionTitle() {
+      const fromPage = conversationTitle();
+      const fromApi = apiRoot?.root.title || capture?.current()?.root.title || "";
+      const firstUser = ms.find((m) => m.role === "user");
+      const fromMessage = firstUser ? plain(firstUser.content).replace(/\s+/g, " ").trim() : "";
+      return fromPage || fromApi || fromMessage || "";
+    }
     function currentScope() {
       return exportScope({
         messages: ms,
@@ -1435,6 +2220,7 @@
         selected,
         bulkAnswers,
         historyApplied: !!apiRoot,
+        conversationTitle: sessionTitle(),
         busy,
         printPreview: format.value === "PDF"
       });

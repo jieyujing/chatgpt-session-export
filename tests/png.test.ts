@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { longImageLayout, pngFiles } from "../src/exporters/files";
+import {
+  longImageLayout,
+  planLongSlices,
+  pngFiles,
+} from "../src/exporters/files";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -41,6 +45,25 @@ describe("long PNG layout", () => {
 
   it("rejects content too long for one readable image", () => {
     expect(() => longImageLayout(400000, [])).toThrow("过长");
+  });
+  it("keeps a large diagram whole instead of failing or cutting it", () => {
+    const parts = planLongSlices(3000, [[1900, 2600]]);
+    expect(parts).toEqual([
+      [0, 1900],
+      [1900, 3000],
+    ]);
+    for (const [a, b] of parts.slice(0, -1)) expect(b).not.toBe(2000);
+  });
+  it("merges overlapping protected intervals and allows cutting only huge ones", () => {
+    const parts = planLongSlices(9000, [
+      [100, 300],
+      [200, 500],
+      [0, 7000],
+    ]);
+    expect(parts[0]).toEqual([0, 2000]);
+    expect(parts[parts.length - 1][1]).toBe(9000);
+    for (let i = 1; i < parts.length; i++)
+      expect(parts[i][0]).toBe(parts[i - 1][1]);
   });
 });
 

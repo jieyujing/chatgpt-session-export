@@ -317,13 +317,23 @@ function cleanBoxes(s: string) {
   }
   return out.join("\n");
 }
-const svgTags = new Set(
-  (
-    "g defs rect circle ellipse line polyline polygon path tspan textpath title desc style " +
-    "lineargradient radialgradient stop clippath mask pattern use symbol filter fedropshadow fegaussianblur foreignobject image"
-  ).split(" "),
-);
-function readTag(s: string, i: number) {
+const iconGlyphs: Record<string, string> = {
+  "arrow-down": "↓",
+  "arrow-up": "↑",
+  "arrow-left": "←",
+  "arrow-right": "→",
+  "chevron-down": "⌄",
+  "chevron-up": "⌃",
+  "chevron-left": "‹",
+  "chevron-right": "›",
+};
+interface TagInfo {
+  name: string;
+  closing: boolean;
+  selfClosing: boolean;
+  end: number;
+}
+function readTag(s: string, i: number): TagInfo | null {
   if (s[i] !== "<") return null;
   let j = i + 1;
   if (s[j] === "/") j++;
@@ -332,12 +342,15 @@ function readTag(s: string, i: number) {
   if (j === start) return null;
   const name = s.slice(start, j).toLowerCase();
   let quote = "";
+  let braces = 0;
   for (; j < s.length; j++) {
     const c = s[j];
     if (quote) {
       if (c === quote) quote = "";
-    } else if (c === '"' || c === "'") quote = c;
-    else if (c === ">") {
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (c === "{") braces++;
+    else if (c === "}" && braces > 0) braces--;
+    else if (c === ">" && braces === 0) {
       const raw = s.slice(i, j + 1);
       return {
         name,
@@ -345,7 +358,7 @@ function readTag(s: string, i: number) {
         selfClosing: /\/\s*>$/.test(raw),
         end: j + 1,
       };
-    } else if (c === "<") return null;
+    } else if (c === "<" && braces === 0) return null;
   }
   return null;
 }
@@ -374,6 +387,11 @@ function cleanComponents(s: string) {
       const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
       if (open) {
         fence = open[1];
+        out += line + (nl === -1 ? "" : "\n");
+        i = nl === -1 ? s.length : nl + 1;
+        continue;
+      }
+      if (/^(?: {4}|\t)/.test(line)) {
         out += line + (nl === -1 ? "" : "\n");
         i = nl === -1 ? s.length : nl + 1;
         continue;
@@ -408,7 +426,7 @@ function cleanComponents(s: string) {
           i = tag.end;
           continue;
         }
-        if (svgDepth > 0 && svgTags.has(tag.name)) {
+        if (svgDepth > 0) {
           if (tag.name === "style" && !tag.closing && !tag.selfClosing) {
             const rest = s.slice(tag.end);
             const close = /<\/style\s*>/i.exec(rest);
@@ -462,6 +480,837 @@ function cleanComponents(s: string) {
   }
   return out;
 }
+const svgAttrMap: Record<string, string> = {
+  fillOpacity: "fill-opacity",
+  fillRule: "fill-rule",
+  strokeWidth: "stroke-width",
+  strokeLinecap: "stroke-linecap",
+  strokeLinejoin: "stroke-linejoin",
+  strokeMiterlimit: "stroke-miterlimit",
+  strokeDasharray: "stroke-dasharray",
+  strokeDashoffset: "stroke-dashoffset",
+  strokeOpacity: "stroke-opacity",
+  fontSize: "font-size",
+  fontFamily: "font-family",
+  fontWeight: "font-weight",
+  fontStyle: "font-style",
+  textAnchor: "text-anchor",
+  dominantBaseline: "dominant-baseline",
+  alignmentBaseline: "alignment-baseline",
+  letterSpacing: "letter-spacing",
+  wordSpacing: "word-spacing",
+  baselineShift: "baseline-shift",
+  stopColor: "stop-color",
+  stopOpacity: "stop-opacity",
+  clipPath: "clip-path",
+  clipRule: "clip-rule",
+  colorInterpolation: "color-interpolation",
+  colorInterpolationFilters: "color-interpolation-filters",
+  floodColor: "flood-color",
+  floodOpacity: "flood-opacity",
+  lightingColor: "lighting-color",
+  markerStart: "marker-start",
+  markerMid: "marker-mid",
+  markerEnd: "marker-end",
+  vectorEffect: "vector-effect",
+  paintOrder: "paint-order",
+  shapeRendering: "shape-rendering",
+  textRendering: "text-rendering",
+  imageRendering: "image-rendering",
+  pointerEvents: "pointer-events",
+  xlinkHref: "xlink:href",
+  xmlSpace: "xml:space",
+  className: "class",
+  tabIndex: "tabindex",
+  xChannelSelector: "x-channel-selector",
+  yChannelSelector: "y-channel-selector",
+  markerWidth: "markerWidth",
+  markerHeight: "markerHeight",
+  markerUnits: "markerUnits",
+  refX: "refX",
+  refY: "refY",
+  gradientUnits: "gradientUnits",
+  gradientTransform: "gradientTransform",
+  patternUnits: "patternUnits",
+  patternContentUnits: "patternContentUnits",
+  patternTransform: "patternTransform",
+  clipPathUnits: "clipPathUnits",
+  maskUnits: "maskUnits",
+  maskContentUnits: "maskContentUnits",
+  filterUnits: "filterUnits",
+  primitiveUnits: "primitiveUnits",
+  spreadMethod: "spreadMethod",
+  stdDeviation: "stdDeviation",
+  baseFrequency: "baseFrequency",
+  numOctaves: "numOctaves",
+  stitchTiles: "stitchTiles",
+  surfaceScale: "surfaceScale",
+  specularConstant: "specularConstant",
+  specularExponent: "specularExponent",
+  limitingConeAngle: "limitingConeAngle",
+  pointsAtX: "pointsAtX",
+  pointsAtY: "pointsAtY",
+  pointsAtZ: "pointsAtZ",
+  kernelUnitLength: "kernelUnitLength",
+  tableValues: "tableValues",
+  startOffset: "startOffset",
+  textLength: "textLength",
+  lengthAdjust: "lengthAdjust",
+  preserveAspectRatio: "preserveAspectRatio",
+};
+const escAttr = (s: string) =>
+  s.replace(
+    /[&<>"]/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] || c,
+  );
+interface AttrToken {
+  name: string;
+  value: string | null;
+  expression: boolean;
+}
+function parseTagAttributes(body: string): AttrToken[] {
+  const attrs: AttrToken[] = [];
+  let i = 0;
+  while (i < body.length) {
+    while (i < body.length && /[\s/]/.test(body[i])) i++;
+    if (i >= body.length) break;
+    const start = i;
+    while (i < body.length && !/[\s=/>]/.test(body[i])) i++;
+    if (i === start) {
+      i++;
+      continue;
+    }
+    const name = body.slice(start, i);
+    while (i < body.length && /\s/.test(body[i])) i++;
+    if (body[i] !== "=") {
+      attrs.push({ name, value: null, expression: false });
+      continue;
+    }
+    i++;
+    while (i < body.length && /\s/.test(body[i])) i++;
+    if (i >= body.length) {
+      attrs.push({ name, value: "", expression: false });
+      break;
+    }
+    const c = body[i];
+    if (c === '"' || c === "'") {
+      i++;
+      const valueStart = i;
+      while (i < body.length && body[i] !== c) {
+        if (body[i] === "\\" && i + 1 < body.length) i++;
+        i++;
+      }
+      attrs.push({
+        name,
+        value: body.slice(valueStart, i),
+        expression: false,
+      });
+      if (body[i] === c) i++;
+    } else if (c === "{") {
+      let depth = 0,
+        quote = "";
+      const valueStart = i + 1;
+      for (; i < body.length; i++) {
+        const ch = body[i];
+        if (quote) {
+          if (ch === quote) quote = "";
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") {
+          quote = ch;
+          continue;
+        }
+        if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+      }
+      attrs.push({
+        name,
+        value: body.slice(valueStart, Math.max(valueStart, i - 1)),
+        expression: true,
+      });
+    } else {
+      const valueStart = i;
+      while (i < body.length && !/\s/.test(body[i])) i++;
+      attrs.push({
+        name,
+        value: body.slice(valueStart, i),
+        expression: false,
+      });
+    }
+  }
+  return attrs;
+}
+function splitTopLevel(s: string, separator: string): string[] {
+  const parts: string[] = [];
+  let start = 0,
+    quote = "",
+    parens = 0,
+    brackets = 0,
+    braces = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      continue;
+    }
+    if (c === "(") parens++;
+    else if (c === ")") parens = Math.max(0, parens - 1);
+    else if (c === "[") brackets++;
+    else if (c === "]") brackets = Math.max(0, brackets - 1);
+    else if (c === "{") braces++;
+    else if (c === "}") braces = Math.max(0, braces - 1);
+    else if (
+      c === separator &&
+      parens === 0 &&
+      brackets === 0 &&
+      braces === 0
+    ) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+function unquoteExpression(expr: string): string {
+  const s = expr.trim();
+  if (s.length >= 2) {
+    const first = s[0],
+      last = s[s.length - 1];
+    if (
+      (first === '"' && last === '"') ||
+      (first === "'" && last === "'") ||
+      (first === "`" && last === "`")
+    )
+      return s.slice(1, -1);
+  }
+  return s;
+}
+const cssLengthProperties = new Set(
+  (
+    "font-size stroke-width stroke-dashoffset stroke-miterlimit letter-spacing word-spacing width height min-width max-width min-height max-height " +
+    "margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left gap row-gap column-gap " +
+    "top right bottom left inset border-radius border-width outline-width border-top-width border-right-width border-bottom-width border-left-width " +
+    "border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius"
+  ).split(" "),
+);
+function styleExpressionToCss(expr: string): string {
+  const s = expr.trim();
+  if (!s) return "";
+  if (s.startsWith('"') || s.startsWith("'") || s.startsWith("`"))
+    return unquoteExpression(s);
+  if (!s.startsWith("{") || !s.endsWith("}")) return unquoteExpression(s);
+  const declarations: string[] = [];
+  for (const part of splitTopLevel(s.slice(1, -1), ",")) {
+    const colon = part.indexOf(":");
+    if (colon < 0) continue;
+    const key = unquoteExpression(part.slice(0, colon)).trim();
+    if (!key || /[{}\[\]]/.test(key)) continue;
+    const prop = key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+    let value = unquoteExpression(part.slice(colon + 1));
+    if (!value || value === "undefined" || value === "null") continue;
+    if (/^-?\d+(?:\.\d+)?$/.test(value) && cssLengthProperties.has(prop))
+      value += "px";
+    declarations.push(prop + ":" + value);
+  }
+  return declarations.join(";");
+}
+function normalizeSvgTag(raw: string, tag: TagInfo): string {
+  if (tag.closing) return "</" + tag.name + ">";
+  const body = raw.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "");
+  let out = "<" + tag.name;
+  for (const attr of parseTagAttributes(body)) {
+    const name = svgAttrMap[attr.name] || attr.name;
+    if (attr.value === null) {
+      out += " " + name;
+      continue;
+    }
+    let value = attr.value;
+    if (attr.expression) {
+      if (name === "style") {
+        value = styleExpressionToCss(value);
+        if (!value) continue;
+      } else {
+        value = unquoteExpression(value);
+        if (!value || value === "undefined" || value === "null") continue;
+      }
+    }
+    out += " " + name + '="' + escAttr(value) + '"';
+  }
+  return out + (tag.selfClosing ? " />" : ">");
+}
+function componentMarkup(raw: string): string {
+  let out = "",
+    i = 0,
+    svgDepth = 0;
+  while (i < raw.length) {
+    if (raw[i] !== "<") {
+      out += raw[i++];
+      continue;
+    }
+    const tag = readTag(raw, i);
+    if (!tag) {
+      out += raw[i++];
+      continue;
+    }
+    const rawTag = raw.slice(i, tag.end);
+    const name = tag.name;
+    if (name === "svg") {
+      if (tag.closing) svgDepth = Math.max(0, svgDepth - 1);
+      else if (!tag.selfClosing) svgDepth++;
+      out += normalizeSvgTag(rawTag, tag);
+      i = tag.end;
+      continue;
+    }
+    if (name === "style" && !tag.closing && !tag.selfClosing) {
+      const rest = raw.slice(tag.end);
+      const close = /<\/style\s*>/i.exec(rest);
+      const end = close ? tag.end + close.index + close[0].length : raw.length;
+      out +=
+        normalizeSvgTag(rawTag, tag) +
+        raw.slice(tag.end, close ? tag.end + close.index : raw.length) +
+        (close ? "</style>" : "");
+      i = end;
+      continue;
+    }
+    if (svgDepth > 0) {
+      out += normalizeSvgTag(rawTag, tag);
+      i = tag.end;
+      continue;
+    }
+    if (name === "card") {
+      out += tag.closing
+        ? "</span>"
+        : tag.selfClosing
+          ? '<span class="genui-card"></span>'
+          : '<span class="genui-card">';
+      i = tag.end;
+      continue;
+    }
+    if (name === "spacer") {
+      if (!tag.closing) out += '<span class="genui-spacer"></span>';
+      i = tag.end;
+      continue;
+    }
+    if (name === "br") {
+      if (!tag.closing) out += "<br>";
+      i = tag.end;
+      continue;
+    }
+    if (
+      ["box", "row", "col", "column", "stack", "list", "list-item"].includes(
+        name,
+      )
+    ) {
+      out += tag.closing
+        ? "</span>"
+        : tag.selfClosing
+          ? '<span class="genui-' + name + '"></span>'
+          : '<span class="genui-' + name + '">';
+      i = tag.end;
+      continue;
+    }
+    if (name === "text" || name === "caption") {
+      out += tag.closing
+        ? "</span>"
+        : tag.selfClosing
+          ? '<span class="genui-text"></span>'
+          : '<span class="genui-text">';
+      i = tag.end;
+      continue;
+    }
+    if (name === "badge") {
+      out += tag.closing
+        ? "</span>"
+        : tag.selfClosing
+          ? '<span class="genui-badge"></span>'
+          : '<span class="genui-badge">';
+      i = tag.end;
+      continue;
+    }
+    if (name === "icon") {
+      if (!tag.closing && !tag.selfClosing) {
+        const attrs = parseTagAttributes(
+          rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, ""),
+        );
+        const iconName = unquoteExpression(
+          attrs.find((a) => a.name === "name")?.value || "",
+        );
+        const glyph = iconGlyphs[iconName];
+        if (glyph) out += '<span class="genui-icon">' + glyph + "</span>";
+      }
+      i = tag.end;
+      continue;
+    }
+    if (name === "divider") {
+      if (!tag.closing) out += "<br>";
+      i = tag.end;
+      continue;
+    }
+    if (name === "chart" || name === "asyncimagegroup") {
+      if (!tag.closing)
+        out +=
+          '<span class="genui-placeholder">' +
+          (name === "chart" ? "[图表未导出]" : "[图片未导出]") +
+          "</span>";
+      i = tag.end;
+      continue;
+    }
+    out += rawTag;
+    i = tag.end;
+  }
+  return out;
+}
+const droppedComponentTags = new Set(
+  (
+    "script iframe object embed link meta base form input button textarea select option video audio canvas img image " +
+    "noscript template frame frameset applet animate set animatemotion animatetransform discard handler"
+  ).split(" "),
+);
+const allowedComponentTags = new Set(
+  (
+    "span div p br strong em b i code pre ul ol li blockquote table thead tbody tfoot tr th td h1 h2 h3 h4 h5 h6 hr sub sup del s kbd a " +
+    "svg g defs rect circle ellipse line polyline polygon path text tspan textpath title desc style lineargradient radialgradient stop " +
+    "clippath mask pattern use symbol filter fedropshadow fegaussianblur feblend fecolormatrix fecomponenttransfer fecomposite " +
+    "feconvolvematrix fediffuselighting fedisplacementmap fedistantlight feflood femerge femergenode femorphology feoffset " +
+    "fepointlight fespecularlighting fespotlight fetile feturbulence marker foreignobject"
+  ).split(" "),
+);
+function sanitizeCss(css: string): string {
+  return css
+    .replace(/@import[\s\S]*?(?:;|$)/gi, "")
+    .replace(/expression\s*\(/gi, "(")
+    .replace(/javascript\s*:/gi, "")
+    .replace(/-moz-binding\s*:[^;]*;?/gi, "")
+    .replace(/behavior\s*:[^;]*;?/gi, "")
+    .replace(/url\s*\(\s*([^)]*)\)/gi, (full, inner: string) => {
+      const value = inner.trim();
+      return value.startsWith("#") ||
+        value.startsWith('"#') ||
+        value.startsWith("'#")
+        ? full
+        : "none";
+    });
+}
+function sanitizeComponentTree(parent: Node): void {
+  for (const node of [...parent.childNodes]) {
+    if (node.nodeType === 3) continue;
+    if (node.nodeType !== 1) {
+      node.remove();
+      continue;
+    }
+    const el = node as Element;
+    const tag = el.tagName.toLowerCase();
+    if (droppedComponentTags.has(tag)) {
+      el.remove();
+      continue;
+    }
+    if (!allowedComponentTags.has(tag)) {
+      sanitizeComponentTree(el);
+      while (el.firstChild) parent.insertBefore(el.firstChild, el);
+      el.remove();
+      continue;
+    }
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      const value = attr.value;
+      if (
+        name.startsWith("on") ||
+        [
+          "srcdoc",
+          "formaction",
+          "action",
+          "src",
+          "srcset",
+          "poster",
+          "data",
+        ].includes(name)
+      ) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === "href" || name === "xlink:href") {
+        const v = value.trim();
+        if (!v.startsWith("#") && !(tag === "a" && /^https?:\/\//i.test(v)))
+          el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === "style") {
+        const css = sanitizeCss(value);
+        if (css.trim()) el.setAttribute(attr.name, css);
+        else el.removeAttribute(attr.name);
+        continue;
+      }
+      if (
+        name === "class" ||
+        name === "id" ||
+        name === "role" ||
+        name === "xmlns" ||
+        name === "xmlns:xlink" ||
+        name.startsWith("data-") ||
+        name.startsWith("aria-")
+      )
+        continue;
+      if (
+        name.includes("{") ||
+        name.includes("}") ||
+        /javascript:/i.test(value) ||
+        (/url\s*\(/i.test(value) && !/url\s*\(\s*['"]?#/i.test(value))
+      ) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+    }
+    if (tag === "a") {
+      const href = el.getAttribute("href") || "";
+      if (/^https?:\/\//i.test(href)) {
+        el.setAttribute("target", "_blank");
+        el.setAttribute("rel", "noreferrer noopener");
+      }
+    }
+    if (tag === "style") el.textContent = sanitizeCss(el.textContent || "");
+    sanitizeComponentTree(el);
+  }
+}
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function rewriteUrlRefs(value: string, ids: Map<string, string>): string {
+  if (!ids.size || !value.includes("url(")) return value;
+  return value.replace(
+    /url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)/g,
+    (full, quote: string, id: string) =>
+      ids.has(id) ? "url(" + quote + "#" + ids.get(id) + quote + ")" : full,
+  );
+}
+function rewriteCssSelectorIds(
+  selector: string,
+  ids: Map<string, string>,
+): string {
+  let out = selector;
+  for (const [oldId, newId] of ids)
+    out = out.replace(
+      new RegExp("#" + escapeRegExp(oldId) + "(?![\\w-])", "g"),
+      "#" + newId,
+    );
+  return out;
+}
+function splitCssSelectorList(selectorList: string): string[] {
+  return splitTopLevel(selectorList, ",");
+}
+function findCssBoundary(s: string, start: number, targets: string) {
+  let quote = "";
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c === "/" && s[i + 1] === "*") {
+      const end = s.indexOf("*/", i + 2);
+      i = end < 0 ? s.length : end + 1;
+      continue;
+    }
+    if (targets.includes(c)) return i;
+  }
+  return -1;
+}
+function findCssBlockEnd(s: string, open: number): number {
+  let depth = 0,
+    quote = "";
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c === "/" && s[i + 1] === "*") {
+      const end = s.indexOf("*/", i + 2);
+      i = end < 0 ? s.length : end + 1;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+function prefixCssSelectors(selectorList: string, prefix: string): string {
+  return splitCssSelectorList(selectorList)
+    .map((raw) => {
+      let selector = raw.trim();
+      if (!selector) return "";
+      if (selector.startsWith("@")) return selector;
+      if (/^:root(?=$|[\s>+~.:#\[])/.test(selector))
+        selector = selector.replace(/^:root/, prefix);
+      else if (/^(?:html|body)(?=$|[\s>+~.:#\[])/.test(selector))
+        selector = selector.replace(/^(?:html|body)/, prefix);
+      else selector = prefix + " " + selector;
+      return selector;
+    })
+    .filter(Boolean)
+    .join(",");
+}
+function scopeCss(
+  css: string,
+  prefix: string,
+  ids: Map<string, string>,
+): string {
+  function transform(input: string): string {
+    let out = "",
+      i = 0;
+    while (i < input.length) {
+      const c = input[i];
+      if (/\s/.test(c)) {
+        out += c;
+        i++;
+        continue;
+      }
+      if (c === "/" && input[i + 1] === "*") {
+        const end = input.indexOf("*/", i + 2);
+        if (end < 0) return out + input.slice(i);
+        out += input.slice(i, end + 2);
+        i = end + 2;
+        continue;
+      }
+      if (c === "@") {
+        const boundary = findCssBoundary(input, i, "{;");
+        if (boundary < 0) {
+          out += input.slice(i);
+          break;
+        }
+        if (input[boundary] === ";") {
+          out += input.slice(i, boundary + 1);
+          i = boundary + 1;
+          continue;
+        }
+        const end = findCssBlockEnd(input, boundary);
+        if (end < 0) {
+          out += input.slice(i);
+          break;
+        }
+        const prelude = input.slice(i, boundary).trim();
+        const inner = input.slice(boundary + 1, end);
+        const name = prelude.match(/^@([\w-]+)/)?.[1]?.toLowerCase() || "";
+        if (
+          [
+            "media",
+            "supports",
+            "layer",
+            "container",
+            "document",
+            "scope",
+          ].includes(name)
+        )
+          out += prelude + "{" + transform(inner) + "}";
+        else out += prelude + "{" + rewriteUrlRefs(inner, ids) + "}";
+        i = end + 1;
+        continue;
+      }
+      const open = findCssBoundary(input, i, "{");
+      if (open < 0) {
+        out += input.slice(i);
+        break;
+      }
+      const end = findCssBlockEnd(input, open);
+      if (end < 0) {
+        out += input.slice(i);
+        break;
+      }
+      const selector = rewriteCssSelectorIds(input.slice(i, open), ids);
+      const body = rewriteUrlRefs(input.slice(open + 1, end), ids);
+      out += prefixCssSelectors(selector, prefix) + "{" + body + "}";
+      i = end + 1;
+    }
+    return out;
+  }
+  return transform(css);
+}
+function namespaceIds(root: ParentNode, namespace: string) {
+  const ids = new Map<string, string>();
+  let counter = 0;
+  for (const el of root.querySelectorAll("[id]")) {
+    const oldId = el.getAttribute("id");
+    if (!oldId) continue;
+    let newId = ids.get(oldId);
+    if (!newId) {
+      newId = namespace + "-id-" + counter++;
+      ids.set(oldId, newId);
+      el.setAttribute("id", newId);
+    } else {
+      el.setAttribute("id", namespace + "-id-" + counter++);
+    }
+  }
+  return ids;
+}
+function rewriteComponentRefs(root: ParentNode, ids: Map<string, string>) {
+  if (!ids.size) return;
+  for (const el of root.querySelectorAll("*")) {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      let value = attr.value;
+      if (name === "href" || name === "xlink:href") {
+        const id = value.trim().replace(/^#/, "");
+        if (value.trim().startsWith("#") && ids.has(id))
+          value = "#" + ids.get(id);
+      } else if (name === "aria-labelledby" || name === "aria-describedby") {
+        value = value
+          .split(/\s+/)
+          .map((id) => ids.get(id) || id)
+          .join(" ");
+      } else if (name !== "id") {
+        value = rewriteUrlRefs(value, ids);
+      }
+      if (value !== attr.value) el.setAttribute(attr.name, value);
+    }
+  }
+}
+let componentCounter = 0;
+function componentToHtml(raw: string): string {
+  const markup = componentMarkup(raw);
+  if (typeof document === "undefined")
+    return cleanComponents(raw)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  const tpl = document.createElement("template");
+  tpl.innerHTML = markup;
+  sanitizeComponentTree(tpl.content);
+  const scope = "genui-" + componentCounter++;
+  const ids = namespaceIds(tpl.content, scope);
+  rewriteComponentRefs(tpl.content, ids);
+  for (const style of tpl.content.querySelectorAll("style"))
+    style.textContent = scopeCss(style.textContent || "", "." + scope, ids);
+  return (
+    '<span class="genui-component ' +
+    scope +
+    '" data-genui-scope="' +
+    scope +
+    '">' +
+    tpl.innerHTML +
+    "</span>"
+  );
+}
+function readComponentBlock(
+  s: string,
+  start: number,
+  open: TagInfo,
+): { end: number; raw: string } | null {
+  if (open.selfClosing) return { end: open.end, raw: s.slice(start, open.end) };
+  let depth = 1,
+    i = open.end;
+  while (i < s.length) {
+    const lt = s.indexOf("<", i);
+    if (lt === -1) return null;
+    const tag = readTag(s, lt);
+    if (!tag) {
+      i = lt + 1;
+      continue;
+    }
+    if (tag.name === open.name) {
+      if (tag.closing) {
+        depth--;
+        if (!depth) return { end: tag.end, raw: s.slice(start, tag.end) };
+      } else if (!tag.selfClosing) depth++;
+    }
+    i = tag.end;
+  }
+  return null;
+}
+function protectComponents(s: string) {
+  const html = new Map<string, string>();
+  let out = "",
+    i = 0,
+    fence: string | null = null;
+  while (i < s.length) {
+    const lineStart = i === 0 || s[i - 1] === "\n";
+    if (lineStart) {
+      const nl = s.indexOf("\n", i);
+      const line = s.slice(i, nl === -1 ? s.length : nl);
+      if (fence) {
+        out += line + (nl === -1 ? "" : "\n");
+        const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+        if (
+          close &&
+          close[1][0] === fence[0] &&
+          close[1].length >= fence.length
+        )
+          fence = null;
+        i = nl === -1 ? s.length : nl + 1;
+        continue;
+      }
+      const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (open) {
+        fence = open[1];
+        out += line + (nl === -1 ? "" : "\n");
+        i = nl === -1 ? s.length : nl + 1;
+        continue;
+      }
+      if (/^(?: {4}|\t)/.test(line)) {
+        out += line + (nl === -1 ? "" : "\n");
+        i = nl === -1 ? s.length : nl + 1;
+        continue;
+      }
+    }
+    if (s[i] === "`") {
+      let ticks = 0;
+      while (s[i + ticks] === "`") ticks++;
+      let j = i + ticks;
+      while (j < s.length) {
+        if (s[j] !== "`") {
+          j++;
+          continue;
+        }
+        let close = 0;
+        while (s[j + close] === "`") close++;
+        if (close === ticks) break;
+        j += close;
+      }
+      const end = j < s.length ? j + ticks : i + ticks;
+      out += s.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (s[i] === "<") {
+      const tag = readTag(s, i);
+      if (tag && !tag.closing && (tag.name === "card" || tag.name === "svg")) {
+        const block = readComponentBlock(s, i, tag);
+        if (block) {
+          const key = "<genui-component-" + html.size + ">";
+          html.set(key, componentToHtml(block.raw));
+          out += key;
+          i = block.end;
+          continue;
+        }
+      }
+    }
+    out += s[i++];
+  }
+  return { text: out, html };
+}
 function cleanBadges(s: string) {
   let f: string | null = null;
   return s
@@ -480,4 +1329,4 @@ function cleanBadges(s: string) {
     .join("\n");
 }
 
-export { rawFor, cleanBoxes, cleanComponents, cleanBadges };
+export { rawFor, cleanBoxes, cleanComponents, cleanBadges, protectComponents };

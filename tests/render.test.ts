@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { JSDOM } from "jsdom";
 import { markdown, htmlFile } from "../src/exporters/document";
-import { collect } from "../src/adapters/dom";
+import { collect, conversationTitle } from "../src/adapters/dom";
 import { decodePage } from "../src/adapters/api";
 import { rawFor, cleanBoxes, cleanComponents } from "../src/parser/components";
 import type { Message } from "../src/domain/model";
@@ -85,11 +85,115 @@ describe("document formats", () => {
       ),
     );
     const article = new JSDOM(html).window.document.querySelector("article")!;
+    expect(article.querySelector(".genui-card")).not.toBeNull();
     expect(article.textContent).not.toContain("<card");
     expect(article.textContent).not.toContain("<spacer");
+    expect(article.textContent).not.toContain("genui-component-");
     expect(article.textContent).toContain("24:36 / 01:42:18");
     expect(article.textContent).toContain("客厅红米电视 R70A DLNA");
     expect(html).not.toContain("&lt;card");
+  });
+  it("renders genui SVG diagrams as inline SVG in HTML", () => {
+    const raw =
+      '<card gap={2}> <svg viewBox="0 0 340 290" width="100%"> <rect x="70" y="8" width="200" height="46" rx="8" fill="#64748b" fillOpacity=".12" stroke="#64748b"/> <path d="M170 54 V84" stroke="#64748b" strokeWidth="1.5"/> <text x="84" y="36" fontSize="16" textAnchor="middle">用户选择整部剧集投屏</text> </svg> </card>';
+    const html = htmlFile(out(raw));
+    const doc = new JSDOM(html).window.document;
+    const card = doc.querySelector("article .genui-card")!;
+    const svg = card.querySelector("svg")!;
+    expect(svg).not.toBeNull();
+    expect(svg.getAttribute("viewBox")).toBe("0 0 340 290");
+    expect(svg.querySelector("rect")!.getAttribute("fill-opacity")).toBe(".12");
+    expect(svg.querySelector("path")!.getAttribute("stroke-width")).toBe("1.5");
+    expect(svg.querySelector("text")!.textContent).toContain(
+      "用户选择整部剧集投屏",
+    );
+    expect(html).not.toContain("&lt;card");
+    expect(html).not.toContain("&lt;svg");
+    expect(html).not.toContain("genui-component-");
+    expect(card.textContent).not.toContain("<rect");
+    expect(card.textContent).not.toContain("<path");
+  });
+  it("sanitizes active content in genui SVG diagrams", () => {
+    const html = htmlFile(
+      out(
+        '<card><svg onload="alert(1)"><script>alert(2)</script><text>安全图示</text><path d="M0 0" onclick="alert(3)"/></svg></card>',
+      ),
+    );
+    expect(html).not.toContain("<script>alert(2)");
+    expect(html).not.toContain("onload=");
+    expect(html).not.toContain("onclick=");
+    expect(html).toContain("安全图示");
+  });
+  it("does not render genui diagrams inside code fences", () => {
+    const html = htmlFile(
+      out("```html\n<card><svg><text>keep</text></svg></card>\n```"),
+    );
+    const doc = new JSDOM(html).window.document;
+    expect(doc.querySelector(".genui-card")).toBeNull();
+    expect(doc.querySelector("pre code")!.textContent).toContain("<card>");
+  });
+  it("scopes diagram styles and keeps repeated SVG ids unique", () => {
+    const diagram =
+      '<card><style>.node rect { fill: url("#grad"); } @media print { .node { stroke: red; } }</style><svg viewBox="0 0 100 60"><defs><linearGradient id="grad"><stop offset="0" stopColor="#fff"/></linearGradient><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6"><path d="M0 0 L10 5 L0 10z"/></marker></defs><rect class="node" x="0" y="0" width="20" height="20" fill="url(#grad)"/><use href="#arrow"/><text x="10" y="30">节点</text></svg></card>';
+    const doc = new JSDOM(
+      htmlFile({
+        title: "t",
+        meta: "m",
+        ms: [msg(diagram), msg(diagram)],
+      }),
+    ).window.document;
+    const components = [...doc.querySelectorAll(".genui-component")];
+    expect(components).toHaveLength(2);
+    const scopes = components.map(
+      (c) => [...c.classList].find((x) => x !== "genui-component")!,
+    );
+    expect(scopes[0]).not.toBe(scopes[1]);
+    components.forEach((component, i) => {
+      const scope = scopes[i];
+      const style = component.querySelector("style")!.textContent!;
+      expect(style).toContain("." + scope + " .node rect");
+      expect(style).toContain("." + scope + " .node");
+      expect(style).not.toContain("body");
+      expect(component.querySelector("linearGradient")!.id).toBe(
+        scope + "-id-0",
+      );
+      expect(component.querySelector("marker")!.id).toBe(scope + "-id-1");
+      expect(component.querySelector("rect")!.getAttribute("fill")).toBe(
+        "url(#" + scope + "-id-0)",
+      );
+      expect(component.querySelector("use")!.getAttribute("href")).toBe(
+        "#" + scope + "-id-1",
+      );
+      expect(style).toContain('url("#' + scope + '-id-0")');
+    });
+    expect(doc.querySelectorAll(".genui-component svg").length).toBe(2);
+  });
+  it("normalizes JSX style expressions and preserves foreignObject labels", () => {
+    const raw =
+      '<svg viewBox="0 0 200 100"><rect x="0" y="0" width="20" height="20" style={{ fill: "red", strokeWidth: 2, opacity: 0.5 }}/><foreignObject x="0" y="0" width="200" height="100"><div xmlns="http://www.w3.org/1999/xhtml" style="color:red">说明文字</div></foreignObject></svg>';
+    const doc = new JSDOM(htmlFile(out(raw))).window.document;
+    const svg = doc.querySelector("article .genui-component svg")!;
+    expect(svg).not.toBeNull();
+    const rect = svg.querySelector("rect")!;
+    expect(rect.getAttribute("style")).toContain("fill:red");
+    expect(rect.getAttribute("style")).toContain("stroke-width:2px");
+    expect(rect.getAttribute("style")).toContain("opacity:0.5");
+    expect(svg.querySelector("foreignObject")!.textContent).toContain(
+      "说明文字",
+    );
+  });
+  it("keeps large DOM SVG diagrams and ignores small UI icons", () => {
+    document.body.innerHTML =
+      '<main><div data-message-author-role="assistant" data-message-id="a"><div class="markdown"><p>流程</p><svg viewBox="0 0 340 290" width="340" height="290"><rect x="0" y="0" width="100" height="40" rx="8" fill="#64748b"/><path d="M50 40 V80" stroke="#64748b"/><text x="10" y="20">选择影片</text></svg><svg viewBox="0 0 20 20"><path d="M0 0h10v10H0z"/></svg></div></div></main>';
+    const ms = collect();
+    const doc = new JSDOM(htmlFile({ title: "t", meta: "m", ms })).window
+      .document;
+    expect(doc.querySelectorAll("article .genui-component svg").length).toBe(1);
+    expect(
+      doc.querySelector("article .genui-component svg text")!.textContent,
+    ).toBe("选择影片");
+    expect(doc.querySelector("article .genui-component")).not.toBeNull();
+    expect(doc.querySelector("article")!.textContent).not.toContain("<svg");
   });
   it("cleans genui markup in Markdown export too", () => {
     const md = markdown(
@@ -106,6 +210,13 @@ describe("document formats", () => {
     expect(cleanComponents(fenced)).toBe(fenced);
     const inline = "Use `<card>` and `<svg>` literally.";
     expect(cleanComponents(inline)).toBe(inline);
+    const indented = "    <card><svg><text>keep</text></svg></card>";
+    expect(cleanComponents(indented)).toBe(indented);
+    const indentedDoc = new JSDOM(htmlFile(out(indented))).window.document;
+    expect(indentedDoc.querySelector(".genui-card")).toBeNull();
+    expect(indentedDoc.querySelector("pre code")!.textContent).toContain(
+      "<card>",
+    );
   });
   it("drops SVG style blocks and supports quoted > in attributes", () => {
     const cleaned = cleanComponents(
@@ -116,8 +227,9 @@ describe("document formats", () => {
     expect(cleaned).toContain("Hi");
     expect(cleaned).toContain("Ok");
   });
-  it("cleans genui markup when decoding API messages", () => {
+  it("keeps genui markup when decoding API messages for rendering", () => {
     const page = decodePage({
+      title: "投屏功能只读分析",
       messages: [
         {
           id: "m1",
@@ -135,8 +247,28 @@ describe("document formats", () => {
     });
     const content = page.records[0].content;
     expect("text" in content ? content.text : "").toContain("架构标签");
-    expect("text" in content ? content.text : "").not.toContain("<card");
-    expect("text" in content ? content.text : "").not.toContain("<path");
+    expect("text" in content ? content.text : "").toContain("<card");
+    expect("text" in content ? content.text : "").toContain("<svg");
+    expect(page.title).toBe("投屏功能只读分析");
+    const doc = new JSDOM(
+      htmlFile({
+        title: page.title!,
+        meta: "部分记录",
+        ms: page.records,
+      }),
+    ).window.document;
+    expect(doc.querySelector("article .genui-component svg")).not.toBeNull();
+    expect(
+      doc.querySelector("article .genui-component svg text")!.textContent,
+    ).toBe("架构标签");
+  });
+  it("reads the conversation title from the page title and ignores generic ChatGPT", () => {
+    const previous = document.title;
+    document.title = "投屏功能只读分析 - ChatGPT";
+    expect(conversationTitle()).toBe("投屏功能只读分析");
+    document.title = "ChatGPT";
+    expect(conversationTitle()).toBe("");
+    document.title = previous;
   });
   it("collects DOM content and filters controls/media", () => {
     document.body.innerHTML =

@@ -34,7 +34,12 @@ declare const texmath: (...args: never[]) => unknown;
 declare const katex: {
   renderToString(tex: string, options: Record<string, unknown>): string;
 };
-import { cleanBoxes, cleanComponents, cleanBadges } from "../parser/components";
+import {
+  cleanBoxes,
+  cleanComponents,
+  cleanBadges,
+  protectComponents,
+} from "../parser/components";
 import type {
   ContentNode,
   ExportDocument,
@@ -69,8 +74,10 @@ function codeBlockHtml(lang: string, codeHtml: string): string {
   );
 }
 let renderer: MarkdownRenderer | undefined;
+let componentHtml: Map<string, string> | undefined;
 function renderRaw(s: string) {
-  s = cleanBadges(cleanComponents(cleanBoxes(s)));
+  const protectedComponents = protectComponents(s);
+  s = cleanBadges(cleanComponents(cleanBoxes(protectedComponents.text)));
   if (!renderer) {
     if (
       typeof markdownit !== "function" ||
@@ -88,6 +95,14 @@ function renderRaw(s: string) {
       "chatgpt_component",
       (state, silent) => {
         const src = state.src.slice(state.pos);
+        const component = src.match(/^<genui-component-(\d+)>/);
+        if (component) {
+          if (!silent)
+            state.push("html_inline", "", 0).content =
+              componentHtml?.get(component[0]) || "";
+          state.pos += component[0].length;
+          return true;
+        }
         const m = src.match(/^<(Chart|AsyncImageGroup)\b[\s\S]*?\/>/i);
         if (m) {
           if (!silent)
@@ -109,7 +124,12 @@ function renderRaw(s: string) {
     renderer.renderer.rules.code_block = (tokens, i) =>
       codeBlockHtml("", esc(tokens[i].content || "")) + "\n";
   }
-  return renderer.render(s);
+  componentHtml = protectedComponents.html;
+  try {
+    return renderer.render(s);
+  } finally {
+    componentHtml = undefined;
+  }
 }
 function html(n: ContentNode): string {
   if ("text" in n && n.raw) return renderRaw(n.text);
@@ -140,7 +160,13 @@ function html(n: ContentNode): string {
   );
 }
 function plain(n: ContentNode): string {
-  return "text" in n ? n.text : n.k === "br" ? "\n" : n.c.map(plain).join("");
+  return "text" in n
+    ? n.raw
+      ? cleanBadges(cleanComponents(cleanBoxes(n.text)))
+      : n.text
+    : n.k === "br"
+      ? "\n"
+      : n.c.map(plain).join("");
 }
 const block = new Set(
   "div p pre blockquote ul ol li table h1 h2 h3 h4 h5 h6 hr".split(" "),
@@ -292,7 +318,7 @@ function avatar(role: Role): string {
 }
 const style =
   ":root{color-scheme:light}*{box-sizing:border-box}body{max-width:900px;margin:36px auto;padding:0 24px;font:16px/1.65 system-ui,-apple-system,sans-serif;color:#142231;background:#fff;overflow-wrap:anywhere}h1{font-size:27px}small{color:#486076}article{margin:20px 0;padding:16px;border:1px solid #d6e0e9;border-radius:10px}article h1{font-size:26px}article h2{font-size:23px}article h3{font-size:21px}article h4{font-size:19px}article h5{font-size:18px}article h6{font-size:17px}pre{background:#f1f5f8;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;max-width:100%;width:100%;table-layout:fixed}td,th{border:1px solid #d6e0e9;padding:5px;text-align:left}blockquote{margin:8px 0;padding:0 12px;border-left:3px solid #a8bbce}a{color:#1b58a2}@page{size:A4;margin:16mm 13mm}@media print{body{margin:0;padding:0;max-width:none;font-size:10.5pt}article{border:none;margin:0 0 14pt;padding:0}h1,h2,h3{break-after:avoid-page}tr{break-inside:avoid-page}thead{display:table-header-group}}" +
-  "body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{display:flex;align-items:center;gap:6px;font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}.avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;color:#fff;overflow:hidden}.avatar svg{display:block;width:20px;height:20px}.avatar-user{background:#1b58a2}.avatar-assistant{background:#142231}.code-block{margin:12px 0;border:1px solid #d6e0e9;border-radius:8px;background:#f1f5f8;overflow:hidden}.code-toolbar{display:none}.js .code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #d6e0e9;background:#e7eef4;color:#486076;font-size:12px;line-height:1.4}.code-language{font-family:ui-monospace,monospace}.copy-code{appearance:none;border:1px solid #b9c9d6;border-radius:6px;background:#fff;color:#1b58a2;font:inherit;line-height:1.4;padding:2px 10px;cursor:pointer}.copy-code:hover{background:#eef4fa}.copy-code:focus-visible{outline:2px solid #1b58a2;outline-offset:1px}.copy-code.copied{color:#17604d;border-color:#8bb9a7}.code-block pre{margin:0;padding:12px;border-radius:0;background:transparent}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{.code-toolbar{display:none!important}.code-block{break-inside:avoid-page}article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}";
+  'body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{display:flex;align-items:center;gap:6px;font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}.avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;color:#fff;overflow:hidden}.avatar svg{display:block;width:20px;height:20px}.avatar-user{background:#1b58a2}.avatar-assistant{background:#142231}.genui-component{display:block;max-width:100%}.genui-card{display:block;margin:14px 0;padding:16px;border:1px solid #e5e7eb;border-radius:16px;background:#fff;box-shadow:0 1px 2px #0000000a}.genui-card>svg,.genui-component>svg{display:block;max-width:100%;height:auto}.genui-card>svg{width:100%}.genui-component>svg[width="100%"]{width:100%}.genui-row,.genui-box{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.genui-col,.genui-column,.genui-stack,.genui-list{display:flex;flex-direction:column;gap:8px}.genui-list-item{display:block}.genui-badge{display:inline-block;padding:1px 7px;border-radius:999px;background:#eef4fa;color:#385269;font-size:12px;line-height:1.5}.genui-spacer{display:inline-block;width:.75em}.genui-card .genui-spacer{width:1em}.genui-icon{display:inline-block;line-height:1;color:#486076}.code-block{margin:12px 0;border:1px solid #d6e0e9;border-radius:8px;background:#f1f5f8;overflow:hidden}.code-toolbar{display:none}.js .code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #d6e0e9;background:#e7eef4;color:#486076;font-size:12px;line-height:1.4}.code-language{font-family:ui-monospace,monospace}.copy-code{appearance:none;border:1px solid #b9c9d6;border-radius:6px;background:#fff;color:#1b58a2;font:inherit;line-height:1.4;padding:2px 10px;cursor:pointer}.copy-code:hover{background:#eef4fa}.copy-code:focus-visible{outline:2px solid #1b58a2;outline-offset:1px}.copy-code.copied{color:#17604d;border-color:#8bb9a7}.code-block pre{margin:0;padding:12px;border-radius:0;background:transparent}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{.code-toolbar{display:none!important}.code-block{break-inside:avoid-page}.genui-card,.genui-component{break-inside:avoid-page}article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}';
 const script = [
   "(function(){",
   "  document.documentElement.classList.add('js');",

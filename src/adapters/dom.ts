@@ -10,8 +10,40 @@ const keep = new Set(
 );
 const avoid =
   'script,style,noscript,svg,iframe,canvas,button,input,textarea,select,form,[role="button"],[aria-hidden="true"],[hidden],.sr-only,.visually-hidden';
+function isDiagramSvg(el: Element): boolean {
+  if (el.closest('button,[role="button"],a[download]')) return false;
+  const labels = [
+    ...el.querySelectorAll("text, tspan, foreignObject, foreignobject"),
+  ]
+    .map((n) => n.textContent || "")
+    .join("")
+    .trim();
+  if (labels) return true;
+  const shapes = el.querySelectorAll(
+    "rect, circle, ellipse, line, polyline, polygon, path, use",
+  ).length;
+  const viewBox = (el.getAttribute("viewBox") || "")
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  const w = parseFloat(el.getAttribute("width") || "0");
+  const h = parseFloat(el.getAttribute("height") || "0");
+  const wide =
+    (viewBox.length === 4 && (viewBox[2] >= 64 || viewBox[3] >= 64)) ||
+    w >= 64 ||
+    h >= 64;
+  if (!wide) return false;
+  return (
+    shapes >= 2 ||
+    (viewBox.length === 4 && (viewBox[2] >= 200 || viewBox[3] >= 150))
+  );
+}
 function extract(n: Node): ContentNode | null {
   if (n.nodeType === 3) return { text: n.nodeValue ?? "" };
+  if (n.nodeType === 1 && (n as Element).tagName.toLowerCase() === "svg") {
+    const svg = n as Element;
+    return isDiagramSvg(svg) ? { text: svg.outerHTML, raw: true } : null;
+  }
   if (!(n instanceof HTMLElement) || n.matches(avoid)) return null;
   if (n.matches(".katex")) {
     const tex = n.querySelector(
@@ -140,6 +172,21 @@ function streaming() {
     '[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]',
   );
 }
+function conversationTitle(): string {
+  const raw = doc.title.replace(/\s+/g, " ").trim();
+  if (raw) {
+    const cleaned = raw
+      .replace(/\s*[-–—|]\s*(?:ChatGPT|OpenAI)\s*$/i, "")
+      .replace(/^(?:ChatGPT|OpenAI)\s*[-–—|]\s*/i, "")
+      .trim();
+    if (cleaned && !/^(?:ChatGPT|OpenAI)$/i.test(cleaned)) return cleaned;
+  }
+  const el = doc.querySelector(
+    '[data-testid="conversation-title"], [data-testid*="conversation-title"]',
+  );
+  const text = el?.textContent?.replace(/\s+/g, " ").trim() || "";
+  return text && !/^(?:ChatGPT|OpenAI)$/i.test(text) ? text : "";
+}
 function pagemeta(ms: Message[]) {
   const seq = ms.map((m) => m.seq),
     numbered = seq.length > 0 && seq.every((v) => Number.isSafeInteger(v));
@@ -148,4 +195,4 @@ function pagemeta(ms: Message[]) {
   };
 }
 
-export { collect, streaming, pagemeta, route, state };
+export { collect, streaming, conversationTitle, pagemeta, route, state };

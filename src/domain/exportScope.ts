@@ -1,4 +1,5 @@
-import type { Message, ExportDocument } from "./model";
+import { cleanComponents } from "../parser/components";
+import type { ContentNode, Message, ExportDocument } from "./model";
 
 export const scopeLabels = {
   whole: "整段会话",
@@ -31,9 +32,15 @@ type ScopeState = {
   historyApplied: boolean;
   // No longer gates export; kept optional so older callers remain compatible.
   accepted?: boolean;
+  conversationTitle?: string;
   busy: boolean;
   printPreview: boolean;
 };
+
+function contentText(n: ContentNode): string {
+  if ("text" in n) return n.raw ? cleanComponents(n.text) : n.text;
+  return n.k === "br" ? " " : n.c.map(contentText).join("");
+}
 
 export function exportScope(state: ScopeState) {
   const {
@@ -42,6 +49,7 @@ export function exportScope(state: ScopeState) {
     selected,
     bulkAnswers,
     historyApplied,
+    conversationTitle,
     busy,
     printPreview,
   } = state;
@@ -52,6 +60,19 @@ export function exportScope(state: ScopeState) {
   const answers = records.length - questions;
   const partial = mode === "whole" || bulkAnswers || historyApplied;
   const ready = !busy && records.length > 0;
+  const firstUser = messages.find((m) => m.role === "user");
+  const fallbackTitle = firstUser
+    ? contentText(firstUser.content).replace(/\s+/g, " ").trim()
+    : "";
+  const title =
+    Array.from(
+      ((conversationTitle || "").replace(/\s+/g, " ").trim() ||
+        fallbackTitle ||
+        "ChatGPT 会话") as string,
+    )
+      .slice(0, 120)
+      .join("")
+      .trim() || "ChatGPT 会话";
   const action = printPreview
     ? "打开 PDF 打印预览"
     : partial
@@ -59,12 +80,6 @@ export function exportScope(state: ScopeState) {
       : "导出选段";
   // Format the snapshot only on execution. No document can be obtained while blocked.
   function prepare(date: Date): { out: ExportDocument; name: string } {
-    const title =
-      mode === "whole"
-        ? "ChatGPT 会话记录"
-        : questions === 0
-          ? "ChatGPT 回答选段"
-          : "ChatGPT 问答选段";
     const label = partial ? "部分记录（历史完整性及分支未独立核实）" : "选段";
     const meta = `${label} · ${records.length} 条 · ${date.toLocaleString("zh-CN", { hour12: false })}`;
     const day = [
@@ -72,7 +87,18 @@ export function exportScope(state: ScopeState) {
       String(date.getMonth() + 1).padStart(2, "0"),
       String(date.getDate()).padStart(2, "0"),
     ].join("-");
-    const name = `${title.replaceAll(" ", "-")}-${day}${partial ? "-部分" : ""}`;
+    const fileTitle =
+      Array.from(
+        title
+          .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
+          .replace(/\s+/g, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-+|-+$/g, ""),
+      )
+        .slice(0, 80)
+        .join("")
+        .replace(/^-+|-+$/g, "") || "ChatGPT-会话";
+    const name = `${fileTitle}-${day}${partial ? "-部分" : ""}`;
     return { out: { title, meta, ms: records }, name };
   }
   return {

@@ -108,7 +108,8 @@ it("merges overlap and migrates a selection made during loading despite one miss
   const body = await t.blobs[0].text();
   expect(body).toContain("部分记录");
   expect(body).toContain("1 条");
-  expect(body).not.toContain("older");
+  expect(body).toContain("# older");
+  expect(body).not.toContain("## 问题\n\nolder");
   expect(body.trim().endsWith("c")).toBe(true);
 });
 it.each(["loading", "cancelled", "conflict", "awaiting consent"])(
@@ -149,7 +150,8 @@ it("keeps whole-conversation export partial when the loaded set changes", async 
   expect(t.run.disabled).toBe(false);
   expect(t.run.textContent).toBe("导出部分记录");
   t.run.click();
-  expect(t.downloads[0]).toMatch(/会话记录-.*-部分\.md$/);
+  expect(t.downloads[0]).toMatch(/older-.*-部分\.md$/);
+  expect(t.downloads[0]).not.toContain("会话记录");
   expect(await t.blobs[0].text()).toContain("4 条");
 });
 it("requires explicit consent before replacing the list with weak evidence", async () => {
