@@ -739,7 +739,6 @@
       selected,
       bulkAnswers,
       historyApplied,
-      accepted,
       busy,
       printPreview
     } = state2;
@@ -749,7 +748,7 @@
     const questions = records.filter((m) => m.role === "user").length;
     const answers = records.length - questions;
     const partial = mode === "whole" || bulkAnswers || historyApplied;
-    const ready = !busy && records.length > 0 && (!partial || accepted);
+    const ready = !busy && records.length > 0;
     const action = printPreview ? "打开 PDF 打印预览" : partial ? "导出部分记录" : "导出选段";
     function prepare(date) {
       const title = mode === "whole" ? "ChatGPT 会话记录" : questions === 0 ? "ChatGPT 回答选段" : "ChatGPT 问答选段";
@@ -1326,7 +1325,7 @@
     if (!route() || activeModal || !root) return;
     const shadow = root;
     const url = state(), controller = new AbortController(), signal = controller.signal;
-    let ms = collect(), domSnapshot = ms, mode = "whole", selected = /* @__PURE__ */ new Set(), accepted = false, closed = false, busy = false, bulkAnswers = false;
+    let ms = collect(), domSnapshot = ms, mode = "whole", selected = /* @__PURE__ */ new Set(), closed = false, busy = false, bulkAnswers = false;
     const prior = doc.activeElement;
     activeUrl = url;
     closeActive = close;
@@ -1355,19 +1354,15 @@
     }), all = button("选择已加载的全部回答", () => {
       selected = answerSelection(ms);
       bulkAnswers = true;
-      accepted = false;
       render();
     });
     const clear = button("清空选择", () => {
       selected.clear();
       bulkAnswers = false;
-      accepted = false;
       render();
     });
     controls.append(modes, load, useHistory, all, clear);
-    const msg = E("div", "", "status"), list = E("div", "", "list"), foot = E("div", "", "foot"), selection = E("div", "", "num"), confirmation = E("label", "", "line"), affirm = E("input"), confirmLabel = E("span", "已了解完整性无法核实，保存为部分记录。");
-    affirm.type = "checkbox";
-    confirmation.append(affirm, confirmLabel);
+    const msg = E("div", "", "status"), list = E("div", "", "list"), foot = E("div", "", "foot"), selection = E("div", "", "num");
     const actions = E("div", "", "line"), format = E("select");
     format.setAttribute("aria-label", "文件格式");
     for (const f of ["MD", "HTML", "PNG", "PDF"]) {
@@ -1378,7 +1373,7 @@
     const run = button("导出", doExport, "primary"), feedback = E("div", "", "status");
     feedback.setAttribute("aria-live", "polite");
     actions.append(format, run);
-    foot.append(selection, confirmation, actions, feedback);
+    foot.append(selection, actions, feedback);
     pane.append(top, controls, msg, list, foot);
     let apiRoot = null;
     const checkPage = () => {
@@ -1429,13 +1424,8 @@
     modes.addEventListener("change", () => {
       if (!Object.hasOwn(scopeLabels, modes.value)) return;
       mode = modes.value;
-      accepted = false;
       if (mode === "answers") selected = answerSelection(ms, selected);
       render();
-    });
-    affirm.addEventListener("change", () => {
-      accepted = affirm.checked;
-      update();
     });
     format.addEventListener("change", update);
     function currentScope() {
@@ -1445,7 +1435,6 @@
         selected,
         bulkAnswers,
         historyApplied: !!apiRoot,
-        accepted,
         busy,
         printPreview: format.value === "PDF"
       });
@@ -1453,9 +1442,6 @@
     function update() {
       const scope2 = currentScope();
       selection.textContent = "已选 " + scope2.questions + " 个问题、" + scope2.answers + " 个回答 · " + (apiRoot ? uncertain ? "历史分支未核实" : "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") + " · 不含附件原件";
-      confirmation.style.display = scope2.partial ? "flex" : "none";
-      affirm.checked = accepted;
-      affirm.disabled = busy;
       run.disabled = !scope2.prepare;
       format.disabled = busy;
       modes.disabled = busy;
@@ -1486,7 +1472,6 @@
         );
       const changed = () => {
         bulkAnswers = false;
-        accepted = false;
         update();
       };
       function checkbox(initial, change, label) {
@@ -1543,7 +1528,7 @@
         list.append(card);
       }
       const meta = pagemeta(ms);
-      msg.textContent = "当前识别 " + ms.length + " 条。" + (meta.gap ? "可见轮次编号不连续。" : "") + "网页无法独立核实历史是否完整；整段和全选回答需确认后另存为部分记录。";
+      msg.textContent = "当前识别 " + ms.length + " 条。" + (meta.gap ? "可见轮次编号不连续。" : "") + "网页无法独立核实历史是否完整；整段和全选回答将直接另存为部分记录。";
       list.scrollTop = y;
       update();
     }
@@ -1573,7 +1558,6 @@
         uncertain = next.uncertain;
         loading = null;
         pending = null;
-        accepted = false;
         bulkAnswers = false;
         feedback.className = lost || uncertain ? "warning" : "status";
         feedback.textContent = `已加载 ${ms.length} 条记录，历史完整性未核实。` + (lost ? `${lost} 条选择无法可靠匹配，请重新选择。` : "");

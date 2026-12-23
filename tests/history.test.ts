@@ -86,7 +86,6 @@ async function open(ids: string[]) {
     downloads,
     blobs,
     run: shadow.querySelector<HTMLButtonElement>(".primary")!,
-    confirm: shadow.querySelector<HTMLInputElement>(".foot input")!,
     button,
     rows,
     shadow,
@@ -100,10 +99,10 @@ it("merges overlap and migrates a selection made during loading despite one miss
   t.finish();
   await vi.waitFor(() => expect(t.rows()).toHaveLength(4));
   expect(t.rows().map((x) => x.checked)).toEqual([false, false, false, true]);
-  expect(t.run.disabled).toBe(true);
-  t.run.dispatchEvent(new dom.window.Event("click"));
-  expect(t.downloads).toHaveLength(0);
-  t.confirm.click();
+  expect(t.run.disabled).toBe(false);
+  expect(t.run.textContent).toBe("导出部分记录");
+  expect(t.shadow.querySelector(".foot input")).toBeNull();
+  expect(t.shadow.textContent).not.toContain("已了解完整性无法核实");
   t.run.click();
   expect(t.downloads[0]).toMatch(/-部分\.md$/);
   const body = await t.blobs[0].text();
@@ -137,20 +136,18 @@ it.each(["loading", "cancelled", "conflict", "awaiting consent"])(
     expect(body).not.toMatch(/visible 1|older|部分记录/);
   },
 );
-it("invalidates whole-conversation consent when the loaded set changes", async () => {
+it("keeps whole-conversation export partial when the loaded set changes", async () => {
   const t = await open(["a", "c"]);
   const mode = t.shadow.querySelector("select")!;
   mode.value = "whole";
   mode.dispatchEvent(new dom.window.Event("change"));
-  t.confirm.click();
   expect(t.run.disabled).toBe(false);
   t.finish();
   await vi.waitFor(() =>
     expect(t.shadow.querySelectorAll(".row")).toHaveLength(4),
   );
-  expect(t.confirm.checked).toBe(false);
-  expect(t.run.disabled).toBe(true);
-  t.confirm.click();
+  expect(t.run.disabled).toBe(false);
+  expect(t.run.textContent).toBe("导出部分记录");
   t.run.click();
   expect(t.downloads[0]).toMatch(/会话记录-.*-部分\.md$/);
   expect(await t.blobs[0].text()).toContain("4 条");
@@ -163,13 +160,11 @@ it("requires explicit consent before replacing the list with weak evidence", asy
   t.button("确认使用未核实的历史").click();
   expect(t.rows()).toHaveLength(4);
   t.rows()[0].click();
-  expect(t.run.disabled).toBe(true);
-  expect(t.confirm.checked).toBe(false);
-  t.confirm.click();
   expect(t.run.disabled).toBe(false);
+  expect(t.run.textContent).toBe("导出部分记录");
   t.rows()[1].click();
-  expect(t.run.disabled).toBe(true);
-  expect(t.confirm.checked).toBe(false);
+  expect(t.run.disabled).toBe(false);
+  expect(t.run.textContent).toBe("导出部分记录");
 });
 it("rejects a conflicting branch even with only one anchor, preserving selection", async () => {
   const t = await open(["other", ""]);

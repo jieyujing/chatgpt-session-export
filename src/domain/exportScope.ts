@@ -29,7 +29,8 @@ type ScopeState = {
   // Provenance of an explicit bulk selection, never an instruction to select more.
   bulkAnswers: boolean;
   historyApplied: boolean;
-  accepted: boolean;
+  // No longer gates export; kept optional so older callers remain compatible.
+  accepted?: boolean;
   busy: boolean;
   printPreview: boolean;
 };
@@ -41,7 +42,6 @@ export function exportScope(state: ScopeState) {
     selected,
     bulkAnswers,
     historyApplied,
-    accepted,
     busy,
     printPreview,
   } = state;
@@ -51,7 +51,7 @@ export function exportScope(state: ScopeState) {
   const questions = records.filter((m) => m.role === "user").length;
   const answers = records.length - questions;
   const partial = mode === "whole" || bulkAnswers || historyApplied;
-  const ready = !busy && records.length > 0 && (!partial || accepted);
+  const ready = !busy && records.length > 0;
   const action = printPreview
     ? "打开 PDF 打印预览"
     : partial

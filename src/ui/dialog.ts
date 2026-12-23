@@ -61,7 +61,6 @@ function open() {
     domSnapshot = ms,
     mode: ScopeMode = "whole",
     selected = new Set<number>(),
-    accepted = false,
     closed = false,
     busy = false,
     bulkAnswers = false;
@@ -100,25 +99,18 @@ function open() {
     all = button("选择已加载的全部回答", () => {
       selected = answerSelection(ms);
       bulkAnswers = true;
-      accepted = false;
       render();
     });
   const clear = button("清空选择", () => {
     selected.clear();
     bulkAnswers = false;
-    accepted = false;
     render();
   });
   controls.append(modes, load, useHistory, all, clear);
   const msg = E("div", "", "status"),
     list = E("div", "", "list"),
     foot = E("div", "", "foot"),
-    selection = E("div", "", "num"),
-    confirmation = E("label", "", "line"),
-    affirm = E("input"),
-    confirmLabel = E("span", "已了解完整性无法核实，保存为部分记录。");
-  affirm.type = "checkbox";
-  confirmation.append(affirm, confirmLabel);
+    selection = E("div", "", "num");
   const actions = E("div", "", "line"),
     format = E("select");
   format.setAttribute("aria-label", "文件格式");
@@ -131,7 +123,7 @@ function open() {
     feedback = E("div", "", "status");
   feedback.setAttribute("aria-live", "polite");
   actions.append(format, run);
-  foot.append(selection, confirmation, actions, feedback);
+  foot.append(selection, actions, feedback);
   pane.append(top, controls, msg, list, foot);
   let apiRoot: Captured | null = null;
   const checkPage = () => {
@@ -184,13 +176,8 @@ function open() {
   modes.addEventListener("change", () => {
     if (!Object.hasOwn(scopeLabels, modes.value)) return;
     mode = modes.value as ScopeMode;
-    accepted = false;
     if (mode === "answers") selected = answerSelection(ms, selected);
     render();
-  });
-  affirm.addEventListener("change", () => {
-    accepted = affirm.checked;
-    update();
   });
   format.addEventListener("change", update);
   function currentScope() {
@@ -200,7 +187,6 @@ function open() {
       selected,
       bulkAnswers,
       historyApplied: !!apiRoot,
-      accepted,
       busy,
       printPreview: format.value === "PDF",
     });
@@ -219,9 +205,6 @@ function open() {
           : "页面锚点已匹配，历史分支未独立核实"
         : "当前可见分支") +
       " · 不含附件原件";
-    confirmation.style.display = scope.partial ? "flex" : "none";
-    affirm.checked = accepted;
-    affirm.disabled = busy;
     run.disabled = !scope.prepare;
     format.disabled = busy;
     modes.disabled = busy;
@@ -253,7 +236,6 @@ function open() {
       );
     const changed = () => {
       bulkAnswers = false;
-      accepted = false;
       update();
     };
     function checkbox(
@@ -325,7 +307,7 @@ function open() {
       ms.length +
       " 条。" +
       (meta.gap ? "可见轮次编号不连续。" : "") +
-      "网页无法独立核实历史是否完整；整段和全选回答需确认后另存为部分记录。";
+      "网页无法独立核实历史是否完整；整段和全选回答将直接另存为部分记录。";
     list.scrollTop = y;
     update();
   }
@@ -358,7 +340,6 @@ function open() {
       uncertain = next.uncertain;
       loading = null;
       pending = null;
-      accepted = false;
       bulkAnswers = false;
       feedback.className = lost || uncertain ? "warning" : "status";
       feedback.textContent =

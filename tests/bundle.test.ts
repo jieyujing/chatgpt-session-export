@@ -42,21 +42,19 @@ it("installs bundle on fixture, opens UI, selects answer, and hands MD to browse
       (b) => b.textContent === "选择已加载的全部回答",
     )!;
     all.click();
-    expect(button.disabled).toBe(true);
-    const confirm = shadow.querySelector<HTMLInputElement>(".foot input")!;
-    confirm.click();
     expect(button.disabled).toBe(false);
+    expect(button.textContent).toBe("导出部分记录");
+    expect(shadow.querySelector(".foot input")).toBeNull();
+    expect(shadow.textContent).not.toContain("已了解完整性无法核实");
     modes.value = "select";
     modes.dispatchEvent(new w.Event("change"));
-    expect(confirm.checked).toBe(false);
-    expect(button.disabled).toBe(true);
+    expect(button.disabled).toBe(false);
     expect(button.textContent).toBe("导出部分记录");
     expect(
       [...shadow.querySelectorAll<HTMLInputElement>(".row input")].map(
         (e) => e.checked,
       ),
     ).toEqual([false, true]);
-    confirm.click();
     button.click();
     expect(click).toHaveBeenCalledTimes(2);
     expect((click.mock.contexts[1] as HTMLAnchorElement).download).toMatch(

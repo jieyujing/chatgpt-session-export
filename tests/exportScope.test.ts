@@ -18,7 +18,6 @@ const base = {
   selected: new Set([3, 0]),
   bulkAnswers: false,
   historyApplied: false,
-  accepted: false,
   busy: false,
   printPreview: false,
 };
@@ -37,8 +36,8 @@ it.each([
     const preview = exportScope(state);
     expect(preview.partial).toBe(partial);
     expect(preview.action).toBe(partial ? "导出部分记录" : "导出选段");
-    expect(!!preview.prepare).toBe(!partial);
-    const plan = exportScope({ ...state, accepted: true });
+    expect(preview.prepare).not.toBeNull();
+    const plan = preview;
     const { out, name } = plan.prepare!(date);
     expect(out.ms).toEqual(indices.map((i) => messages[i]));
     expect(plan.questions).toBe(out.ms.filter((m) => m.role === "user").length);
@@ -49,7 +48,7 @@ it.each([
     expect(out.meta).toContain(`${indices.length} 条`);
   },
 );
-it("blocks empty, stale, filtered and busy selections even with consent", () => {
+it("blocks empty, stale, filtered and busy selections", () => {
   for (const state of [
     { selected: new Set<number>() },
     { selected: new Set([99]) },
@@ -57,14 +56,12 @@ it("blocks empty, stale, filtered and busy selections even with consent", () => 
     { busy: true },
     { mode: "whole" as const, messages: [] },
   ])
-    expect(
-      exportScope({ ...base, ...state, accepted: true }).prepare,
-    ).toBeNull();
+    expect(exportScope({ ...base, ...state }).prepare).toBeNull();
 });
-it("keeps print confirmation separate from the action label", () => {
+it("keeps the PDF print action label separate from the partial export label", () => {
   const p = exportScope({ ...base, printPreview: true, historyApplied: true });
   expect(p.action).toContain("PDF");
-  expect(p.prepare).toBeNull();
+  expect(p.prepare).not.toBeNull();
 });
 it("does not reselect newly loaded answers or follow later selection mutations", () => {
   const selected = new Set([1]);
@@ -73,7 +70,6 @@ it("does not reselect newly loaded answers or follow later selection mutations",
     selected,
     mode: "answers",
     historyApplied: true,
-    accepted: true,
   });
   selected.add(3);
   expect(p.prepare!(date).out.ms).toEqual([messages[1]]);
