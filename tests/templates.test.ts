@@ -3,7 +3,7 @@ import { beforeAll, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { JSDOM } from "jsdom";
 import { htmlFile, markdown } from "../src/exporters/document";
-import { cleanComponents } from "../src/parser/components";
+import { cleanComponents, rawFor } from "../src/parser/components";
 import {
   expandStaticTemplates,
   TemplateSyntaxError,
@@ -215,4 +215,83 @@ it("bounds nested iteration counts", () => {
   const cells = Array.from({ length: 33 }, () => "1").join(",");
   const bad = `{#each [${cells}] as a}{#each [${cells}] as b}<text> </text>{/each}{/each}`;
   expect(() => expandStaticTemplates(bad)).toThrow(/循环次数过多/);
+});
+
+const fromApi = (parts: string[]) => {
+  const raw = rawFor({ content: { parts } });
+  return htmlFile(out(raw));
+};
+
+it("restores a title-and-link header and adjacent badge from an unlabelled layout CodeBlock", () => {
+  const raw = [
+    "<CodeBlock>",
+    '<title size="lg"><Link url="https://github.com/ishicm/llm-wiki-skills" title="ishicm/llm-wiki-skills"/></title>',
+    "AI 原生知识库管理 Skill，使用 Markdown 文件和分层索引，让 AI 负责知识的摄入、整理、关联及维护。",
+    "</CodeBlock>",
+    '<badge color="success">设计值得借鉴</badge>',
+  ].join("\n");
+  const doc = new JSDOM(fromApi([raw])).window.document;
+  expect(doc.querySelector(".code-block")).toBeNull();
+  const showcase = doc.querySelector(".genui-showcase")!;
+  expect(showcase.querySelector(".genui-title")!.textContent).toBe(
+    "ishicm/llm-wiki-skills",
+  );
+  expect(showcase.querySelector("a")!.getAttribute("href")).toBe(
+    "https://github.com/ishicm/llm-wiki-skills",
+  );
+  expect(showcase.querySelector(".genui-text")!.textContent).toContain(
+    "AI 原生知识库管理 Skill",
+  );
+  expect(showcase.querySelector(".genui-badge--success")!.textContent).toBe(
+    "设计值得借鉴",
+  );
+  expect(doc.body.textContent).not.toMatch(
+    /<CodeBlock>|<title\s|<Link\s|<badge\s/,
+  );
+});
+
+it("turns labelled diagram declarations into rich layout but preserves actual code and fenced examples", () => {
+  const layout = [
+    "<CodeBlock>",
+    "<caption>Python 单元测试</caption>",
+    '<title size="2xl" color="success" tabularNums={true}>10/10</title>',
+    "<caption>示例知识库结构错误</caption>",
+    '<title size="2xl" color="success" tabularNums={true}>0</title>',
+    "</CodeBlock>",
+  ].join("\n");
+  const doc = new JSDOM(fromApi([layout])).window.document;
+  expect(doc.querySelector(".code-block")).toBeNull();
+  expect(doc.querySelectorAll(".genui-caption").length).toBe(2);
+  expect(doc.querySelector(".genui-card")).not.toBeNull();
+  expect(doc.querySelector(".genui-title--success")!.textContent).toBe("10/10");
+
+  const code =
+    "<CodeBlock>\nquant-research-wiki/\n├── _surface.md\n└── log.md\n</CodeBlock>";
+  const real = new JSDOM(fromApi([code])).window.document;
+  expect(real.querySelector(".genui-card")).toBeNull();
+  expect(real.querySelector("pre code")!.textContent).toContain(
+    "├── _surface.md",
+  );
+
+  const markupInFence =
+    '<CodeBlock language="xml">\n<caption>literal example</caption>\n</CodeBlock>';
+  const labelled = new JSDOM(fromApi([markupInFence])).window.document;
+  expect(labelled.querySelector(".genui-card")).toBeNull();
+  expect(labelled.querySelector("pre code")!.textContent).toContain(
+    "<caption>literal example</caption>",
+  );
+});
+
+it("does not rewrite native fenced declarations and converts pure emphasised layout paragraphs", () => {
+  const fenced = "```html\n" + diagram + "\n```";
+  expect(
+    new JSDOM(fromApi([fenced])).window.document.querySelector("pre code")!
+      .textContent,
+  ).toContain("{#each");
+  const layered =
+    "<CodeBlock>\n**原始资料层**：文章、论文、研报、代码文档\n\n**知识整理层**：LLM Wiki 提炼、交叉关联、版本管理\n</CodeBlock>";
+  const doc = new JSDOM(fromApi([layered])).window.document;
+  expect(doc.querySelector(".code-block")).toBeNull();
+  expect(doc.querySelector(".genui-card")!.textContent).toContain("原始资料层");
+  expect(doc.querySelector(".genui-card")!.textContent).toContain("知识整理层");
 });

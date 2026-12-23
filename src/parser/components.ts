@@ -94,14 +94,77 @@ function convertCodeBlocks(s: string) {
       continue;
     }
     const code = lines.slice(i + 1, j);
-    const max = code.join("\n").match(/`+/g) || [];
-    const ticks = "`".repeat(Math.max(3, ...max.map((x) => x.length + 1)));
     const lang =
       (start[1].match(/\blanguage=["']([a-z0-9_+.-]+)["']/i) || [])[1] || "";
+    // Some generated answers wrap rich layout declarations in CodeBlock. Only
+    // unlabelled blocks with explicit declarative markup are layout, not code.
+    const rich = !lang && looksLikeGeneratedLayout(code);
+    if (rich) {
+      const richText = code.join("\n").trim();
+      const titleStart = richText.search(/^\s*<title\b/i);
+      const closeTitle =
+        titleStart >= 0 ? richText.indexOf("</title>", titleStart) : -1;
+      let badgeAt = j + 1;
+      while (badgeAt < lines.length && !lines[badgeAt].trim()) badgeAt++;
+      const badgeLine =
+        badgeAt < lines.length &&
+        /^ {0,3}<badge\b[^>]*>[\s\S]*?<\/badge>\s*$/i.test(
+          lines[badgeAt].trim(),
+        )
+          ? lines[badgeAt].trim()
+          : "";
+      if (closeTitle > titleStart && badgeLine) {
+        const afterTitle = closeTitle + "</title>".length;
+        const heading = richText.slice(0, afterTitle);
+        const description = richText.slice(afterTitle).trim();
+        out.push("", "<showcase>", heading);
+        if (description) out.push(`<text>${description}</text>`);
+        out.push(badgeLine, "</showcase>", "");
+        i = badgeAt;
+      } else if (/^\s*<card\b/i.test(richText)) {
+        out.push("", ...code, "");
+        i = j;
+      } else if (isTextLayout(code)) {
+        const rows = code
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => `<text>${line}</text>`);
+        out.push("", "<card>", "<stack>", ...rows, "</stack>", "</card>", "");
+        i = j;
+      } else {
+        out.push("", "<card>", ...code, "</card>", "");
+        i = j;
+      }
+      continue;
+    }
+    const max = code.join("\n").match(/`+/g) || [];
+    const ticks = "`".repeat(Math.max(3, ...max.map((x) => x.length + 1)));
     out.push(ticks + lang, ...code, ticks);
     i = j;
   }
   return out.join("\n");
+}
+function isTextLayout(lines: string[]): boolean {
+  const meaningful = lines.map((line) => line.trim()).filter(Boolean);
+  return (
+    meaningful.length >= 2 &&
+    meaningful.every((line) => /^\*\*[^*\n]+\*\*(?:[：:].*)?$/.test(line))
+  );
+}
+function looksLikeGeneratedLayout(lines: string[]): boolean {
+  const text = lines.join("\n").trim();
+  if (!text) return false;
+  // Markup declarations emitted for rich cards, not arbitrary HTML examples.
+  if (
+    /<\/?(?:caption|badge|icon|card|grid|grid-item|spacer|box|row|col|column|stack)\b[^>]*>/i.test(
+      text,
+    ) ||
+    /<title\s+[^>]*(?:size|color|tabularNums)\s*=/i.test(text) ||
+    /<Link\s+url=["'][^"']+["']\s+title=["'][^"']*["']\s*\/>/i.test(text)
+  )
+    return true;
+  // A pair of purely emphasised label lines is rich text, not source code.
+  return isTextLayout(lines);
 }
 function convertLists(s: string) {
   const lines = s.split("\n"),
@@ -478,6 +541,7 @@ function cleanComponents(s: string) {
             "grid",
             "grid-item",
             "button",
+            "showcase",
           ].includes(tag.name)
         ) {
           out += "\n";
@@ -784,6 +848,19 @@ function componentMarkup(raw: string): string {
       out += raw[i++];
       continue;
     }
+    // Autolink destinations from convertLinks (`](<https://…>)`) are text,
+    // not component tags. Keep them as entity-encoded text until inline parsing.
+    if (
+      raw[i - 1] === "(" &&
+      (raw.startsWith("<http://", i) || raw.startsWith("<https://", i))
+    ) {
+      const end = raw.indexOf(">", i);
+      if (end > i) {
+        out += "&lt;" + raw.slice(i + 1, end) + "&gt;";
+        i = end + 1;
+        continue;
+      }
+    }
     const tag = readTag(raw, i);
     if (!tag) {
       out += raw[i++];
@@ -820,6 +897,15 @@ function componentMarkup(raw: string): string {
         : tag.selfClosing
           ? '<span class="genui-card"></span>'
           : '<span class="genui-card">';
+      i = tag.end;
+      continue;
+    }
+    if (name === "showcase") {
+      out += tag.closing
+        ? "</span>"
+        : tag.selfClosing
+          ? '<span class="genui-showcase"></span>'
+          : '<span class="genui-showcase">';
       i = tag.end;
       continue;
     }
@@ -930,11 +1016,20 @@ function componentMarkup(raw: string): string {
       continue;
     }
     if (name === "badge") {
+      const attrs = parseTagAttributes(
+        rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, ""),
+      );
+      const color = unquoteExpression(
+        attrs.find((a) => a.name === "color")?.value || "",
+      );
+      const tone = /^(?:success|warning|danger|info)$/.test(color)
+        ? " genui-badge--" + color
+        : "";
       out += tag.closing
         ? "</span>"
         : tag.selfClosing
-          ? '<span class="genui-badge"></span>'
-          : '<span class="genui-badge">';
+          ? `<span class="genui-badge${tone}"></span>`
+          : `<span class="genui-badge${tone}">`;
       i = tag.end;
       continue;
     }
@@ -1342,7 +1437,8 @@ function renderInlineMarkdown(parent: Node): void {
   for (const textNode of nodes) {
     const value = textNode.nodeValue || "";
     const fragment = doc.createDocumentFragment();
-    const pattern = /\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+    const pattern =
+      /\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\((?:<([^<>\n]+)>|([^)\s]+))\)/g;
     let last = 0;
     for (const match of value.matchAll(pattern)) {
       const at = match.index || 0;
@@ -1354,7 +1450,7 @@ function renderInlineMarkdown(parent: Node): void {
         renderInlineMarkdown(strong);
       } else {
         const label = match[2];
-        const href = match[3];
+        const href = match[3] ?? match[4];
         let url: URL | undefined;
         try {
           url = new URL(href);
@@ -1465,7 +1561,16 @@ function protectComponents(s: string) {
       if (
         tag &&
         !tag.closing &&
-        ["card", "svg", "grid", "button", "title", "caption"].includes(tag.name)
+        [
+          "card",
+          "svg",
+          "grid",
+          "button",
+          "title",
+          "caption",
+          "badge",
+          "showcase",
+        ].includes(tag.name)
       ) {
         const block = readComponentBlock(s, i, tag);
         if (block) {

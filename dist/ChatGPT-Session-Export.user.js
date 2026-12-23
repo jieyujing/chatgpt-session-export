@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.4.1
+// @version      0.4.2
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -623,13 +623,57 @@
         continue;
       }
       const code = lines.slice(i + 1, j);
+      const lang = (start[1].match(/\blanguage=["']([a-z0-9_+.-]+)["']/i) || [])[1] || "";
+      const rich = !lang && looksLikeGeneratedLayout(code);
+      if (rich) {
+        const richText = code.join("\n").trim();
+        const titleStart = richText.search(/^\s*<title\b/i);
+        const closeTitle = titleStart >= 0 ? richText.indexOf("</title>", titleStart) : -1;
+        let badgeAt = j + 1;
+        while (badgeAt < lines.length && !lines[badgeAt].trim()) badgeAt++;
+        const badgeLine = badgeAt < lines.length && /^ {0,3}<badge\b[^>]*>[\s\S]*?<\/badge>\s*$/i.test(
+          lines[badgeAt].trim()
+        ) ? lines[badgeAt].trim() : "";
+        if (closeTitle > titleStart && badgeLine) {
+          const afterTitle = closeTitle + "</title>".length;
+          const heading = richText.slice(0, afterTitle);
+          const description = richText.slice(afterTitle).trim();
+          out.push("", "<showcase>", heading);
+          if (description) out.push(`<text>${description}</text>`);
+          out.push(badgeLine, "</showcase>", "");
+          i = badgeAt;
+        } else if (/^\s*<card\b/i.test(richText)) {
+          out.push("", ...code, "");
+          i = j;
+        } else if (isTextLayout(code)) {
+          const rows = code.map((line2) => line2.trim()).filter(Boolean).map((line2) => `<text>${line2}</text>`);
+          out.push("", "<card>", "<stack>", ...rows, "</stack>", "</card>", "");
+          i = j;
+        } else {
+          out.push("", "<card>", ...code, "</card>", "");
+          i = j;
+        }
+        continue;
+      }
       const max = code.join("\n").match(/`+/g) || [];
       const ticks = "`".repeat(Math.max(3, ...max.map((x) => x.length + 1)));
-      const lang = (start[1].match(/\blanguage=["']([a-z0-9_+.-]+)["']/i) || [])[1] || "";
       out.push(ticks + lang, ...code, ticks);
       i = j;
     }
     return out.join("\n");
+  }
+  function isTextLayout(lines) {
+    const meaningful = lines.map((line) => line.trim()).filter(Boolean);
+    return meaningful.length >= 2 && meaningful.every((line) => /^\*\*[^*\n]+\*\*(?:[：:].*)?$/.test(line));
+  }
+  function looksLikeGeneratedLayout(lines) {
+    const text = lines.join("\n").trim();
+    if (!text) return false;
+    if (/<\/?(?:caption|badge|icon|card|grid|grid-item|spacer|box|row|col|column|stack)\b[^>]*>/i.test(
+      text
+    ) || /<title\s+[^>]*(?:size|color|tabularNums)\s*=/i.test(text) || /<Link\s+url=["'][^"']+["']\s+title=["'][^"']*["']\s*\/>/i.test(text))
+      return true;
+    return isTextLayout(lines);
   }
   function convertLists(s) {
     const lines = s.split("\n"), out = [];
@@ -952,7 +996,8 @@
             "list-item",
             "grid",
             "grid-item",
-            "button"
+            "button",
+            "showcase"
           ].includes(tag.name)) {
             out += "\n";
             i = tag.end;
@@ -1228,6 +1273,14 @@
         out += raw[i++];
         continue;
       }
+      if (raw[i - 1] === "(" && (raw.startsWith("<http://", i) || raw.startsWith("<https://", i))) {
+        const end = raw.indexOf(">", i);
+        if (end > i) {
+          out += "&lt;" + raw.slice(i + 1, end) + "&gt;";
+          i = end + 1;
+          continue;
+        }
+      }
       const tag = readTag(raw, i);
       if (!tag) {
         out += raw[i++];
@@ -1257,6 +1310,11 @@
       }
       if (name === "card") {
         out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-card"></span>' : '<span class="genui-card">';
+        i = tag.end;
+        continue;
+      }
+      if (name === "showcase") {
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-showcase"></span>' : '<span class="genui-showcase">';
         i = tag.end;
         continue;
       }
@@ -1337,7 +1395,14 @@
         continue;
       }
       if (name === "badge") {
-        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-badge"></span>' : '<span class="genui-badge">';
+        const attrs = parseTagAttributes(
+          rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "")
+        );
+        const color = unquoteExpression(
+          attrs.find((a) => a.name === "color")?.value || ""
+        );
+        const tone = /^(?:success|warning|danger|info)$/.test(color) ? " genui-badge--" + color : "";
+        out += tag.closing ? "</span>" : tag.selfClosing ? `<span class="genui-badge${tone}"></span>` : `<span class="genui-badge${tone}">`;
         i = tag.end;
         continue;
       }
@@ -1674,7 +1739,7 @@
     for (const textNode of nodes) {
       const value = textNode.nodeValue || "";
       const fragment = doc2.createDocumentFragment();
-      const pattern = /\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+      const pattern = /\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\((?:<([^<>\n]+)>|([^)\s]+))\)/g;
       let last = 0;
       for (const match of value.matchAll(pattern)) {
         const at = match.index || 0;
@@ -1686,7 +1751,7 @@
           renderInlineMarkdown(strong);
         } else {
           const label = match[2];
-          const href = match[3];
+          const href = match[3] ?? match[4];
           let url;
           try {
             url = new URL(href);
@@ -1784,7 +1849,16 @@
       }
       if (s[i] === "<") {
         const tag = readTag(s, i);
-        if (tag && !tag.closing && ["card", "svg", "grid", "button", "title", "caption"].includes(tag.name)) {
+        if (tag && !tag.closing && [
+          "card",
+          "svg",
+          "grid",
+          "button",
+          "title",
+          "caption",
+          "badge",
+          "showcase"
+        ].includes(tag.name)) {
           const block2 = readComponentBlock(s, i, tag);
           if (block2) {
             const key = "<genui-component-" + html2.size + ">";
@@ -2473,7 +2547,7 @@
     return '<span class="avatar avatar-' + key + '" data-role="' + key + '" role="img" aria-label="' + avatarNames[key] + '">' + avatarMarks[key] + "</span>";
   }
   const style = ':root{color-scheme:light}*{box-sizing:border-box}body{max-width:900px;margin:36px auto;padding:0 24px;font:16px/1.65 system-ui,-apple-system,sans-serif;color:#142231;background:#fff;overflow-wrap:anywhere}h1{font-size:27px}small{color:#486076}article{margin:20px 0;padding:16px;border:1px solid #d6e0e9;border-radius:10px}article h1{font-size:26px}article h2{font-size:23px}article h3{font-size:21px}article h4{font-size:19px}article h5{font-size:18px}article h6{font-size:17px}pre{background:#f1f5f8;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;max-width:100%;width:100%;table-layout:fixed}td,th{border:1px solid #d6e0e9;padding:5px;text-align:left}blockquote{margin:8px 0;padding:0 12px;border-left:3px solid #a8bbce}a{color:#1b58a2}@page{size:A4;margin:16mm 13mm}@media print{body{margin:0;padding:0;max-width:none;font-size:10.5pt}article{border:none;margin:0 0 14pt;padding:0}h1,h2,h3{break-after:avoid-page}tr{break-inside:avoid-page}thead{display:table-header-group}}body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{display:flex;align-items:center;gap:6px;font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}.avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;color:#fff;overflow:hidden}.avatar svg{display:block;width:20px;height:20px}.avatar-user{background:#1b58a2}.avatar-assistant{background:#142231}.genui-component{display:block;max-width:100%}.genui-card{display:block;margin:14px 0;padding:16px;border:1px solid #e5e7eb;border-radius:16px;background:#fff;box-shadow:0 1px 2px #0000000a}.genui-card>svg,.genui-component>svg{display:block;max-width:100%;height:auto}.genui-card>svg{width:100%}.genui-component>svg[width="100%"]{width:100%}.genui-row,.genui-box{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.genui-col,.genui-column,.genui-stack,.genui-list{display:flex;flex-direction:column;gap:8px}.genui-list-item{display:block}.genui-badge{display:inline-block;padding:1px 7px;border-radius:999px;background:#eef4fa;color:#385269;font-size:12px;line-height:1.5}.genui-spacer{display:inline-block;width:.75em}.genui-card .genui-spacer{width:1em}.genui-icon{display:inline-block;line-height:1;color:#486076}.code-block{margin:12px 0;border:1px solid #d6e0e9;border-radius:8px;background:#f1f5f8;overflow:hidden}.code-toolbar{display:none}.js .code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #d6e0e9;background:#e7eef4;color:#486076;font-size:12px;line-height:1.4}.code-language{font-family:ui-monospace,monospace}.copy-code{appearance:none;border:1px solid #b9c9d6;border-radius:6px;background:#fff;color:#1b58a2;font:inherit;line-height:1.4;padding:2px 10px;cursor:pointer}.copy-code:hover{background:#eef4fa}.copy-code:focus-visible{outline:2px solid #1b58a2;outline-offset:1px}.copy-code.copied{color:#17604d;border-color:#8bb9a7}.code-block pre{margin:0;padding:12px;border-radius:0;background:transparent}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{.code-toolbar{display:none!important}.code-block{break-inside:avoid-page}.genui-card,.genui-component{break-inside:avoid-page}article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}';
-  const componentStyles = ".genui-title{display:block;font-weight:650;line-height:1.45;margin:2px 0 4px;color:#142231;overflow-wrap:anywhere}.genui-title--sm{font-size:13px}.genui-title--md{font-size:15px}.genui-title--lg{font-size:18px}.genui-title--xl{font-size:22px}.genui-title--2xl{font-size:26px}.genui-title--success{color:#17604d}.genui-title--warning{color:#8a4b08}.genui-title--danger{color:#9b2c22}.genui-title--info{color:#1e4e79}.genui-tabular{font-variant-numeric:tabular-nums}.genui-grid{display:grid;grid-template-columns:repeat(var(--genui-columns,2),minmax(0,1fr));gap:calc(var(--genui-gap,2) * 8px);margin:12px 0;align-items:stretch}.genui-grid-item{display:block;min-width:0;padding:10px 12px;border:1px solid #d6e0e9;border-radius:10px;background:#f8fafb;overflow-wrap:anywhere}.genui-grid-item>.genui-text,.genui-grid-item>.genui-caption{display:block}.genui-caption{display:block;color:#486076;font-size:13px;margin-top:2px}.genui-button{display:inline-flex;align-items:center;padding:7px 14px;border:1px solid #a9c8e4;border-radius:999px;color:#1b58a2;font-size:14px;font-weight:600}.genui-attachment{color:#486076}.genui-placeholder{color:#486076}.genui-component .genui-spacer{display:inline-block;width:.5em}@media (max-width:520px){.genui-grid{grid-template-columns:1fr}}@media print{.genui-grid,.genui-grid-item,tr{break-inside:avoid-page}.genui-grid-item{border-color:#c9d5df}}";
+  const componentStyles = ".genui-title{display:block;font-weight:650;line-height:1.45;margin:2px 0 4px;color:#142231;overflow-wrap:anywhere}.genui-title--sm{font-size:13px}.genui-title--md{font-size:15px}.genui-title--lg{font-size:18px}.genui-title--xl{font-size:22px}.genui-title--2xl{font-size:26px}.genui-title--success{color:#17604d}.genui-title--warning{color:#8a4b08}.genui-title--danger{color:#9b2c22}.genui-title--info{color:#1e4e79}.genui-tabular{font-variant-numeric:tabular-nums}.genui-grid{display:grid;grid-template-columns:repeat(var(--genui-columns,2),minmax(0,1fr));gap:calc(var(--genui-gap,2) * 8px);margin:12px 0;align-items:stretch}.genui-grid-item{display:block;min-width:0;padding:10px 12px;border:1px solid #d6e0e9;border-radius:10px;background:#f8fafb;overflow-wrap:anywhere}.genui-grid-item>.genui-text,.genui-grid-item>.genui-caption{display:block}.genui-caption{display:block;color:#486076;font-size:13px;margin-top:2px}.genui-button{display:inline-flex;align-items:center;padding:7px 14px;border:1px solid #a9c8e4;border-radius:999px;color:#1b58a2;font-size:14px;font-weight:600}.genui-attachment{color:#486076}.genui-placeholder{color:#486076}.genui-component .genui-spacer{display:inline-block;width:.5em}.genui-showcase{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:16px;align-items:start;margin:8px 0 22px;color:#212121}.genui-component{text-indent:0}.genui-showcase>.genui-title{grid-column:1 / -1;font-size:20px;line-height:1.45;font-weight:700;margin:0 0 10px;color:#202123}.genui-showcase a{color:inherit;text-decoration:underline;text-underline-offset:4px;font-weight:650}.genui-showcase>.genui-text{grid-column:1;grid-row:2;display:block;margin:0;color:#212121;font-size:16px;line-height:1.75;text-indent:0}.genui-showcase>.genui-badge{grid-column:2;grid-row:2;align-self:start;margin-top:4px;white-space:nowrap}.genui-badge{vertical-align:middle}.genui-badge--success{background:#dcfce7;color:#166534}.genui-badge--warning{background:#fef3c7;color:#92400e}.genui-badge--danger{background:#fee2e2;color:#991b1b}.genui-badge--info{background:#e0f2fe;color:#075985}.genui-grid-item{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:16px 18px;box-shadow:0 1px 2px rgba(16,24,40,.03)}.genui-grid-item>.genui-box{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.genui-grid-item .genui-text{color:#6b7280;font-size:13px;line-height:1.5}.genui-title--xl{font-size:24px;line-height:1.3;letter-spacing:-.015em}.genui-grid-item .genui-title--success{color:#047857}@media (max-width:520px){.genui-grid{grid-template-columns:1fr}.genui-showcase{grid-template-columns:1fr}.genui-showcase>.genui-text,.genui-showcase>.genui-badge{grid-column:1;grid-row:auto}.genui-showcase>.genui-badge{justify-self:start;margin-top:8px}}@media print{.genui-grid,.genui-grid-item,tr{break-inside:avoid-page}.genui-grid-item{border-color:#c9d5df}}";
   const script = [
     "(function(){",
     "  document.documentElement.classList.add('js');",

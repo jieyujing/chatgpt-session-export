@@ -329,7 +329,20 @@ const componentStyles =
   ".genui-grid-item>.genui-text,.genui-grid-item>.genui-caption{display:block}.genui-caption{display:block;color:#486076;font-size:13px;margin-top:2px}" +
   ".genui-button{display:inline-flex;align-items:center;padding:7px 14px;border:1px solid #a9c8e4;border-radius:999px;color:#1b58a2;font-size:14px;font-weight:600}" +
   ".genui-attachment{color:#486076}.genui-placeholder{color:#486076}.genui-component .genui-spacer{display:inline-block;width:.5em}" +
-  "@media (max-width:520px){.genui-grid{grid-template-columns:1fr}}@media print{.genui-grid,.genui-grid-item,tr{break-inside:avoid-page}.genui-grid-item{border-color:#c9d5df}}";
+  // Layout refinements matching the conversation's rendered cards: a title-link
+  // header with a right-side badge, and vertical caption-over-value score cards.
+  ".genui-showcase{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:16px;align-items:start;margin:8px 0 22px;color:#212121}" +
+  ".genui-component{text-indent:0}" +
+  ".genui-showcase>.genui-title{grid-column:1 / -1;font-size:20px;line-height:1.45;font-weight:700;margin:0 0 10px;color:#202123}" +
+  ".genui-showcase a{color:inherit;text-decoration:underline;text-underline-offset:4px;font-weight:650}" +
+  ".genui-showcase>.genui-text{grid-column:1;grid-row:2;display:block;margin:0;color:#212121;font-size:16px;line-height:1.75;text-indent:0}" +
+  ".genui-showcase>.genui-badge{grid-column:2;grid-row:2;align-self:start;margin-top:4px;white-space:nowrap}" +
+  ".genui-badge{vertical-align:middle}.genui-badge--success{background:#dcfce7;color:#166534}.genui-badge--warning{background:#fef3c7;color:#92400e}.genui-badge--danger{background:#fee2e2;color:#991b1b}.genui-badge--info{background:#e0f2fe;color:#075985}" +
+  ".genui-grid-item{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:16px 18px;box-shadow:0 1px 2px rgba(16,24,40,.03)}" +
+  ".genui-grid-item>.genui-box{display:flex;flex-direction:column;align-items:flex-start;gap:4px}" +
+  ".genui-grid-item .genui-text{color:#6b7280;font-size:13px;line-height:1.5}" +
+  ".genui-title--xl{font-size:24px;line-height:1.3;letter-spacing:-.015em}.genui-grid-item .genui-title--success{color:#047857}" +
+  "@media (max-width:520px){.genui-grid{grid-template-columns:1fr}.genui-showcase{grid-template-columns:1fr}.genui-showcase>.genui-text,.genui-showcase>.genui-badge{grid-column:1;grid-row:auto}.genui-showcase>.genui-badge{justify-self:start;margin-top:8px}}@media print{.genui-grid,.genui-grid-item,tr{break-inside:avoid-page}.genui-grid-item{border-color:#c9d5df}}";
 const script = [
   "(function(){",
   "  document.documentElement.classList.add('js');",
