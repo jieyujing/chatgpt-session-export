@@ -81,7 +81,7 @@ describe("document formats", () => {
   it("bundled userscript keeps metadata and formats", () => {
     const code = readFileSync("dist/ChatGPT-Session-Export.user.js", "utf8");
     expect(code.startsWith("// ==UserScript==")).toBe(true);
-    expect(code).toContain("@version      0.3.0");
+    expect(code).toContain("@version      0.3.1");
     expect(code).toContain("另存为 PDF");
     expect(code).toContain("html2canvas");
   });

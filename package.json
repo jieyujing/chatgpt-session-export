@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-session-export",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Local single-conversation userscript exporter",
   "scripts": {
     "test": "vitest run",

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.3.0
+// @version      0.3.1
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -441,6 +441,7 @@
     win;
     latest = null;
     epoch = 0;
+    pending = /* @__PURE__ */ new Map();
     original;
     wrapper = null;
     install() {
@@ -452,8 +453,7 @@
           const input = args[0], raw = typeof input === "string" ? new URL(input, self.win.location.href).href : input instanceof URL ? input.href : input.url;
           ep = endpoint(raw, self.win.location.origin);
           const method = (args[1]?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-          if (!ep?.root || ep.id !== self.routeId() || method !== "GET")
-            ep = null;
+          if (!ep?.root || method !== "GET") ep = null;
           if (ep) {
             request = new Request(raw, {
               method: "GET",
@@ -461,7 +461,8 @@
               credentials: args[1]?.credentials ?? (input instanceof Request ? input.credentials : void 0)
             });
             epoch = ++self.epoch;
-            self.latest = null;
+            self.pending.set(ep.id, epoch);
+            if (ep.id === self.routeId()) self.latest = null;
           }
         } catch {
           ep = null;
@@ -470,13 +471,16 @@
         if (ep && request) {
           const id = ep.id, headers = new Headers(request.headers), credentials = request.credentials;
           void p.then(async (r) => {
-            if (!r.ok || !r.url) return;
+            if (!r.ok || !r.url || id !== self.routeId() || self.pending.get(id) !== epoch)
+              return;
             const returned = endpoint(r.url, self.win.location.origin);
             if (!returned?.root || returned.id !== id) return;
             const root2 = decodePage(await r.clone().json());
-            if (epoch === self.epoch && id === self.routeId())
+            if (self.pending.get(id) === epoch && id === self.routeId())
               self.latest = { id, root: root2, headers, credentials, epoch };
           }).catch(() => {
+          }).finally(() => {
+            if (self.pending.get(id) === epoch) self.pending.delete(id);
           });
         }
         return p;
@@ -484,6 +488,7 @@
       this.win.fetch = this.wrapper;
       this.win.addEventListener("pagehide", () => {
         this.latest = null;
+        this.pending.clear();
         this.epoch++;
       });
     }
@@ -495,6 +500,52 @@
     }
     request(url, init) {
       return this.original.call(this.win, url, init);
+    }
+  }
+  function delay(ms, signal) {
+    return new Promise((resolve, reject) => {
+      throwIfAborted(signal);
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      }, ms);
+      function cancel() {
+        clearTimeout(timer);
+        reject(signal.reason);
+      }
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  }
+  function retryAfter(response) {
+    const value = response.headers.get("Retry-After")?.trim();
+    if (!value) return response.status === 429 ? Infinity : 0;
+    if (/^\d+$/.test(value)) return Number(value) * 1e3;
+    const date = Date.parse(value);
+    return Number.isFinite(date) && /GMT$/i.test(value) ? Math.max(0, date - Date.now()) : Infinity;
+  }
+  async function requestPage(fetchPage, signal, check) {
+    for (let attempt = 0; ; attempt++) {
+      const result = await withTimeout(async (s) => {
+        let r;
+        try {
+          r = await fetchPage(s);
+        } catch (error2) {
+          throwIfAborted(s);
+          if (!(error2 instanceof TypeError)) throw error2;
+          return { error: new Error("网络请求失败，请稍后重试。"), wait: 0 };
+        }
+        if (r.ok) return decodePage(await r.json());
+        const error = new Error(`直接分页失败（HTTP ${r.status}）。`);
+        if (![429, 500, 502, 503, 504].includes(r.status)) throw error;
+        const wait = retryAfter(r);
+        if (wait > 2e4) throw new Error(error.message + "请稍后手动重试。");
+        return { error, wait };
+      }, signal);
+      if (!("error" in result)) return result;
+      if (attempt >= 2) throw result.error;
+      await delay(Math.max(result.wait, 500 * 2 ** attempt), signal);
+      throwIfAborted(signal);
+      check();
     }
   }
   async function loadHistory(root2, request, origin, signal, check, progress) {
@@ -514,8 +565,8 @@
       );
       u.searchParams.set("before", cursor);
       u.searchParams.set("num_turns", "50");
-      page = await withTimeout(async (s) => {
-        const r = await request(u.href, {
+      page = await requestPage(
+        (s) => request(u.href, {
           method: "GET",
           headers: root2.headers,
           credentials: root2.credentials,
@@ -523,10 +574,10 @@
           redirect: "error",
           cache: "no-store",
           signal: s
-        });
-        if (!r.ok) throw new Error("直接分页失败（HTTP " + r.status + "）。");
-        return decodePage(await r.json());
-      }, signal);
+        }),
+        signal,
+        check
+      );
       chain.push(page);
     }
     throwIfAborted(signal);
@@ -974,6 +1025,55 @@
       throw e;
     }
   }
+  function verifyBranch(records, visible) {
+    const anchors = visible.filter((m) => m.stableId);
+    if (anchors.length) assertApiBranch(records, anchors);
+    return anchors.length >= 2 ? "matched" : "uncertain";
+  }
+  async function prepareHistory(source, origin, snapshot, signal, check, progress) {
+    signal.throwIfAborted();
+    check();
+    const deadline = Date.now() + 3e3;
+    let root2 = source.current();
+    while (!root2 && Date.now() < deadline) {
+      await delay(Math.min(100, deadline - Date.now()), signal);
+      root2 = source.current();
+    }
+    signal.throwIfAborted();
+    if (!root2) throw Error("未捕获当前会话请求，请刷新页面后重试。");
+    const validate = () => {
+      signal.throwIfAborted();
+      const visible = check();
+      if (source.current() !== root2)
+        throw Error("会话数据已刷新，请重新打开导出。");
+      return visible;
+    };
+    validate();
+    const records = await loadHistory(
+      root2,
+      source.request.bind(source),
+      origin,
+      signal,
+      validate,
+      progress
+    );
+    verifyBranch(records, snapshot);
+    const status = verifyBranch(records, validate());
+    return {
+      status,
+      apply(selected, confirmed) {
+        const latest = verifyBranch(records, validate());
+        if (!confirmed && (status === "uncertain" || latest === "uncertain"))
+          throw Error("可见消息不足，请重新核对后加载。");
+        return {
+          root: root2,
+          records,
+          selected: preserveSelection(snapshot, records, selected),
+          uncertain: latest === "uncertain"
+        };
+      }
+    };
+  }
   const doc = document;
   let host, root, activeModal = null, ctl, closeActive = null, activeUrl;
   const E = (tag, txt = "", cls = "") => {
@@ -1031,7 +1131,13 @@
       e.value = v;
       modes.append(e);
     }
-    const load = button("加载较早的消息", loadEarlier), all = button("选择已加载的全部回答", () => {
+    let loading = null, pending = null, uncertain = false;
+    const load = button("加载历史", () => {
+      if (loading) cancelHistory();
+      else void loadEarlier();
+    }), useHistory = button("确认使用未核实的历史", () => {
+      if (pending) applyHistory(pending, true);
+    }), all = button("选择已加载的全部回答", () => {
       selected = new Set(
         ms.flatMap((m, i) => m.role === "assistant" ? [i] : [])
       );
@@ -1045,7 +1151,7 @@
       accepted = false;
       render();
     });
-    controls.append(modes, load, all, clear);
+    controls.append(modes, load, useHistory, all, clear);
     const msg = E("div", "", "status"), list = E("div", "", "list"), foot = E("div", "", "foot"), selection = E("div", "", "num"), confirmation = E("label", "", "line"), affirm = E("input"), confirmLabel = E("span", "已了解完整性无法核实，保存为部分记录。");
     affirm.type = "checkbox";
     confirmation.append(affirm, confirmLabel);
@@ -1065,21 +1171,27 @@
       (m, i) => selected.has(i) && (mode !== "answers" || m.role === "assistant")
     );
     let apiRoot = null;
-    const check = () => {
+    const checkPage = () => {
       throwIfAborted(signal);
       if (closed || !route() || state() !== url)
         throw Error("已取消，或当前会话已切换。请重新打开导出。");
       if (streaming()) throw Error("回答仍在生成。请等待结束后重试。");
       const now = collect();
       assertVisibleSubset(domSnapshot, now);
+      return now;
+    };
+    const check = () => {
+      const now = checkPage();
       if (apiRoot) {
         if (capture?.current() !== apiRoot)
           throw Error("会话数据已刷新，请重新打开导出。");
-        assertApiBranch(ms, now);
+        if (verifyBranch(ms, now) === "uncertain" && !uncertain)
+          throw Error("可见消息不足，请重新打开导出。");
       }
     };
     function close() {
       closed = true;
+      cancelHistory();
       controller.abort(new Error("已取消导出。"));
       activeModal = null;
       closeActive = null;
@@ -1121,14 +1233,17 @@
     format.addEventListener("change", update);
     function update() {
       const a = visibleNow(), uq = a.filter((m) => m.role === "user").length, ap = a.length - uq, q = mode === "whole" || includeAll;
-      selection.textContent = "已选 " + uq + " 个问题、" + ap + " 个回答 · " + (apiRoot ? "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") + " · 不含附件原件";
+      selection.textContent = "已选 " + uq + " 个问题、" + ap + " 个回答 · " + (apiRoot ? uncertain ? "历史分支未核实" : "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") + " · 不含附件原件";
       confirmation.style.display = q || apiRoot ? "flex" : "none";
       affirm.checked = accepted;
       affirm.disabled = busy;
       run.disabled = busy || !a.length || (q || !!apiRoot) && !accepted;
       format.disabled = busy;
       modes.disabled = busy;
+      load.hidden = !!apiRoot;
       load.disabled = busy;
+      load.textContent = loading ? "取消加载" : "重试加载历史";
+      useHistory.hidden = !pending;
       run.textContent = format.value === "PDF" ? "打开 PDF 打印预览" : q || apiRoot ? "导出部分记录" : "导出选段";
       all.hidden = mode !== "answers";
       all.disabled = busy;
@@ -1215,53 +1330,68 @@
       list.scrollTop = y;
       update();
     }
-    async function loadEarlier() {
-      if (busy) return;
-      busy = true;
-      feedback.className = "status";
-      feedback.textContent = "正在核对接口及分页…";
-      render();
+    function cancelHistory() {
+      loading?.abort();
+      loading = null;
+      pending = null;
+      if (!closed) {
+        feedback.textContent = "已取消加载，保留网页记录。";
+        update();
+      }
+    }
+    function failed(e) {
+      loading = null;
+      pending = null;
+      feedback.textContent = e instanceof Error ? e.message : String(e);
+      feedback.className = "warning";
+      update();
+    }
+    function applyHistory(candidate, confirmed) {
       try {
-        check();
-        const api = capture;
-        const root2 = api?.current();
-        if (!root2 || !api)
-          throw Error("未捕获当前会话接口；可刷新后重试。仍可导出可见网页记录。");
-        const initial = collect();
-        if (initial.some((m) => !m.stableId))
-          throw Error("没有可靠的页面消息 ID，无法验证接口分支；保留网页记录。");
-        const validate = () => {
-          check();
-          if (api.current() !== root2) throw Error("接口数据已刷新，请重新打开。");
-        };
-        const next = await loadHistory(
-          root2,
-          api.request.bind(api),
-          location.origin,
-          signal,
-          validate,
-          (n) => {
-            feedback.textContent = "正在直接请求接口，第 " + n + " 页…";
-          }
-        );
-        validate();
-        assertApiBranch(next, collect());
-        selected = preserveSelection(ms, next, selected);
-        ms = next;
-        apiRoot = root2;
+        const next = candidate.apply(selected, confirmed);
+        const lost = selected.size - next.selected.size;
+        ms = next.records;
+        selected = next.selected;
+        apiRoot = next.root;
+        uncertain = next.uncertain;
+        loading = null;
+        pending = null;
         accepted = false;
         includeAll = false;
-        feedback.textContent = "接口加载 " + ms.length + " 条问答；可见消息 ID 和顺序已核对，历史内容及分支仍未独立核实。";
+        feedback.className = lost || uncertain ? "warning" : "status";
+        feedback.textContent = `已加载 ${ms.length} 条记录，历史完整性未核实。` + (lost ? `${lost} 条选择无法可靠匹配，请重新选择。` : "");
+        render();
       } catch (e) {
-        if (!closed) {
-          feedback.textContent = e instanceof Error ? e.message : String(e);
+        failed(e);
+      }
+    }
+    async function loadEarlier() {
+      if (busy || loading || !capture || apiRoot) return;
+      const task = new AbortController();
+      loading = task;
+      feedback.className = "status";
+      feedback.textContent = "正在获取历史，可继续选择或导出网页记录。";
+      update();
+      try {
+        const candidate = await prepareHistory(
+          capture,
+          location.origin,
+          domSnapshot,
+          task.signal,
+          checkPage,
+          (n) => {
+            if (loading === task) feedback.textContent = `正在加载第 ${n} 页…`;
+          }
+        );
+        if (loading !== task) return;
+        if (candidate.status === "uncertain") {
+          pending = candidate;
           feedback.className = "warning";
-        }
-      } finally {
-        if (!closed) {
-          busy = false;
-          render();
-        }
+          feedback.textContent = "可靠消息不足两条，无法核实分支。确认替换网页记录？无法匹配的选择不会保留。";
+          update();
+        } else applyHistory(candidate, false);
+      } catch (e) {
+        if (loading === task) failed(e);
       }
     }
     async function doExport() {
@@ -1270,6 +1400,7 @@
         check();
         const f = format.value, q = mode === "whole" || includeAll, a = visibleNow();
         if (!a.length || (q || !!apiRoot) && !accepted) return;
+        if (loading) cancelHistory();
         const title = mode === "answers" || a.every((m) => m.role === "assistant") ? "ChatGPT 回答选段" : mode === "whole" ? "ChatGPT 会话记录" : "ChatGPT 问答选段";
         const date = /* @__PURE__ */ new Date(), meta = (q || apiRoot ? "部分记录（历史完整性及分支未独立核实）" : "选段") + " · " + a.length + " 条 · " + date.toLocaleString("zh-CN", { hour12: false });
         const out = { title, meta, ms: a }, name = title.replaceAll(" ", "-") + "-" + date.toISOString().slice(0, 10) + (q || apiRoot ? "-部分" : "");
@@ -1316,7 +1447,7 @@
     }
     render();
     modes.focus();
-    loadEarlier();
+    void loadEarlier();
   }
   const marker = /* @__PURE__ */ Symbol.for("local.chat-session-export.installed");
   const runtime = window;

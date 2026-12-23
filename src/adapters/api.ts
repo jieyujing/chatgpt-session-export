@@ -63,6 +63,7 @@ export function decodePage(value: unknown): Page {
 export class FetchCapture {
   private latest: Captured | null = null;
   private epoch = 0;
+  private pending = new Map<string, number>();
   private original: typeof fetch;
   private wrapper: typeof fetch | null = null;
   constructor(private win: Window) {
@@ -87,8 +88,7 @@ export class FetchCapture {
         const method = (
           args[1]?.method ?? (input instanceof Request ? input.method : "GET")
         ).toUpperCase();
-        if (!ep?.root || ep.id !== self.routeId() || method !== "GET")
-          ep = null;
+        if (!ep?.root || method !== "GET") ep = null;
         if (ep) {
           request = new Request(raw, {
             method: "GET",
@@ -100,7 +100,9 @@ export class FetchCapture {
               (input instanceof Request ? input.credentials : undefined),
           });
           epoch = ++self.epoch;
-          self.latest = null;
+          // Navigation may start fetching before the browser updates the route.
+          self.pending.set(ep.id, epoch);
+          if (ep.id === self.routeId()) self.latest = null;
         }
       } catch {
         ep = null;
@@ -112,15 +114,24 @@ export class FetchCapture {
           credentials = request.credentials;
         void p
           .then(async (r) => {
-            if (!r.ok || !r.url) return;
+            if (
+              !r.ok ||
+              !r.url ||
+              id !== self.routeId() ||
+              self.pending.get(id) !== epoch
+            )
+              return;
             const returned = endpoint(r.url, self.win.location.origin);
             if (!returned?.root || returned.id !== id) return;
             const root = decodePage(await r.clone().json());
-            if (epoch === self.epoch && id === self.routeId())
+            if (self.pending.get(id) === epoch && id === self.routeId())
               self.latest = { id, root, headers, credentials, epoch };
           })
           .catch(() => {
             /* Host requests must remain unaffected by changed API schemas. */
+          })
+          .finally(() => {
+            if (self.pending.get(id) === epoch) self.pending.delete(id);
           });
       }
       return p;
@@ -128,6 +139,7 @@ export class FetchCapture {
     this.win.fetch = this.wrapper;
     this.win.addEventListener("pagehide", () => {
       this.latest = null;
+      this.pending.clear();
       this.epoch++;
     });
   }
@@ -141,6 +153,62 @@ export class FetchCapture {
     return this.original.call(this.win, url, init);
   }
 }
+export function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    throwIfAborted(signal);
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    function cancel() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+function retryAfter(response: Response): number {
+  const value = response.headers.get("Retry-After")?.trim();
+  if (!value) return response.status === 429 ? Infinity : 0;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const date = Date.parse(value);
+  return Number.isFinite(date) && /GMT$/i.test(value)
+    ? Math.max(0, date - Date.now())
+    : Infinity;
+}
+
+async function requestPage(
+  fetchPage: (signal: AbortSignal) => Promise<Response>,
+  signal: AbortSignal,
+  check: () => void,
+): Promise<Page> {
+  for (let attempt = 0; ; attempt++) {
+    const result = await withTimeout(async (s) => {
+      let r: Response;
+      try {
+        r = await fetchPage(s);
+      } catch (error) {
+        throwIfAborted(s);
+        if (!(error instanceof TypeError)) throw error;
+        return { error: new Error("网络请求失败，请稍后重试。"), wait: 0 };
+      }
+      // Keep parsing outside the fetch catch: invalid pages are not transient.
+      if (r.ok) return decodePage(await r.json());
+      const error = new Error(`直接分页失败（HTTP ${r.status}）。`);
+      if (![429, 500, 502, 503, 504].includes(r.status)) throw error;
+      const wait = retryAfter(r);
+      if (wait > 20000) throw new Error(error.message + "请稍后手动重试。");
+      return { error, wait };
+    }, signal);
+    if (!("error" in result)) return result;
+    if (attempt >= 2) throw result.error;
+    await delay(Math.max(result.wait, 500 * 2 ** attempt), signal);
+    throwIfAborted(signal);
+    check();
+  }
+}
+
 export async function loadHistory(
   root: Captured,
   request: (url: string, init?: RequestInit) => Promise<Response>,
@@ -166,19 +234,20 @@ export async function loadHistory(
     );
     u.searchParams.set("before", cursor);
     u.searchParams.set("num_turns", "50");
-    page = await withTimeout(async (s) => {
-      const r = await request(u.href, {
-        method: "GET",
-        headers: root.headers,
-        credentials: root.credentials,
-        mode: "same-origin",
-        redirect: "error",
-        cache: "no-store",
-        signal: s,
-      });
-      if (!r.ok) throw new Error("直接分页失败（HTTP " + r.status + "）。");
-      return decodePage(await r.json());
-    }, signal);
+    page = await requestPage(
+      (s) =>
+        request(u.href, {
+          method: "GET",
+          headers: root.headers,
+          credentials: root.credentials,
+          mode: "same-origin",
+          redirect: "error",
+          cache: "no-store",
+          signal: s,
+        }),
+      signal,
+      check,
+    );
     chain.push(page);
   }
   throwIfAborted(signal);

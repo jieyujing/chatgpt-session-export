@@ -1,12 +1,9 @@
 import { collect, streaming, pagemeta, route, state } from "../adapters/dom";
 import { htmlFile, markdown, plain, labels } from "../exporters/document";
 import { pngFiles, zipFiles, download, print } from "../exporters/files";
-import { capture, loadHistory, type Captured } from "../adapters/api";
-import {
-  assertVisibleSubset,
-  assertApiBranch,
-  preserveSelection,
-} from "../domain/model";
+import { capture, type Captured } from "../adapters/api";
+import { assertVisibleSubset } from "../domain/model";
+import { prepareHistory, verifyBranch } from "../domain/history";
 import { throwIfAborted } from "../domain/operations";
 const doc = document;
 let host: HTMLDivElement | undefined,
@@ -87,7 +84,16 @@ function open() {
     e.value = v;
     modes.append(e);
   }
-  const load = button("加载较早的消息", loadEarlier),
+  let loading: AbortController | null = null,
+    pending: Awaited<ReturnType<typeof prepareHistory>> | null = null,
+    uncertain = false;
+  const load = button("加载历史", () => {
+      if (loading) cancelHistory();
+      else void loadEarlier();
+    }),
+    useHistory = button("确认使用未核实的历史", () => {
+      if (pending) applyHistory(pending, true);
+    }),
     all = button("选择已加载的全部回答", () => {
       selected = new Set(
         ms.flatMap((m, i) => (m.role === "assistant" ? [i] : [])),
@@ -102,7 +108,7 @@ function open() {
     accepted = false;
     render();
   });
-  controls.append(modes, load, all, clear);
+  controls.append(modes, load, useHistory, all, clear);
   const msg = E("div", "", "status"),
     list = E("div", "", "list"),
     foot = E("div", "", "foot"),
@@ -134,21 +140,27 @@ function open() {
             selected.has(i) && (mode !== "answers" || m.role === "assistant"),
         );
   let apiRoot: Captured | null = null;
-  const check = () => {
+  const checkPage = () => {
     throwIfAborted(signal);
     if (closed || !route() || state() !== url)
       throw Error("已取消，或当前会话已切换。请重新打开导出。");
     if (streaming()) throw Error("回答仍在生成。请等待结束后重试。");
     const now = collect();
     assertVisibleSubset(domSnapshot, now);
+    return now;
+  };
+  const check = () => {
+    const now = checkPage();
     if (apiRoot) {
       if (capture?.current() !== apiRoot)
         throw Error("会话数据已刷新，请重新打开导出。");
-      assertApiBranch(ms, now);
+      if (verifyBranch(ms, now) === "uncertain" && !uncertain)
+        throw Error("可见消息不足，请重新打开导出。");
     }
   };
   function close() {
     closed = true;
+    cancelHistory();
     controller.abort(new Error("已取消导出。"));
     activeModal = null;
     closeActive = null;
@@ -201,7 +213,11 @@ function open() {
       " 个问题、" +
       ap +
       " 个回答 · " +
-      (apiRoot ? "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") +
+      (apiRoot
+        ? uncertain
+          ? "历史分支未核实"
+          : "页面锚点已匹配，历史分支未独立核实"
+        : "当前可见分支") +
       " · 不含附件原件";
     confirmation.style.display = q || apiRoot ? "flex" : "none";
     affirm.checked = accepted;
@@ -209,7 +225,10 @@ function open() {
     run.disabled = busy || !a.length || ((q || !!apiRoot) && !accepted);
     format.disabled = busy;
     modes.disabled = busy;
+    load.hidden = !!apiRoot;
     load.disabled = busy;
+    load.textContent = loading ? "取消加载" : "重试加载历史";
+    useHistory.hidden = !pending;
     run.textContent =
       format.value === "PDF"
         ? "打开 PDF 打印预览"
@@ -317,56 +336,74 @@ function open() {
     list.scrollTop = y;
     update();
   }
-  async function loadEarlier() {
-    if (busy) return;
-    busy = true;
-    feedback.className = "status";
-    feedback.textContent = "正在核对接口及分页…";
-    render();
+  function cancelHistory() {
+    loading?.abort();
+    loading = null;
+    pending = null;
+    if (!closed) {
+      feedback.textContent = "已取消加载，保留网页记录。";
+      update();
+    }
+  }
+  function failed(e: unknown) {
+    loading = null;
+    pending = null;
+    feedback.textContent = e instanceof Error ? e.message : String(e);
+    feedback.className = "warning";
+    update();
+  }
+  function applyHistory(
+    candidate: Awaited<ReturnType<typeof prepareHistory>>,
+    confirmed: boolean,
+  ) {
     try {
-      check();
-      const api = capture;
-      const root = api?.current();
-      if (!root || !api)
-        throw Error("未捕获当前会话接口；可刷新后重试。仍可导出可见网页记录。");
-      const initial = collect();
-      if (initial.some((m) => !m.stableId))
-        throw Error("没有可靠的页面消息 ID，无法验证接口分支；保留网页记录。");
-      const validate = () => {
-        check();
-        if (api.current() !== root) throw Error("接口数据已刷新，请重新打开。");
-      };
-      const next = await loadHistory(
-        root,
-        api.request.bind(api),
-        location.origin,
-        signal,
-        validate,
-        (n) => {
-          feedback.textContent = "正在直接请求接口，第 " + n + " 页…";
-        },
-      );
-      validate();
-      assertApiBranch(next, collect());
-      selected = preserveSelection(ms, next, selected);
-      ms = next;
-      apiRoot = root;
+      const next = candidate.apply(selected, confirmed);
+      const lost = selected.size - next.selected.size;
+      ms = next.records;
+      selected = next.selected;
+      apiRoot = next.root;
+      uncertain = next.uncertain;
+      loading = null;
+      pending = null;
       accepted = false;
       includeAll = false;
+      feedback.className = lost || uncertain ? "warning" : "status";
       feedback.textContent =
-        "接口加载 " +
-        ms.length +
-        " 条问答；可见消息 ID 和顺序已核对，历史内容及分支仍未独立核实。";
+        `已加载 ${ms.length} 条记录，历史完整性未核实。` +
+        (lost ? `${lost} 条选择无法可靠匹配，请重新选择。` : "");
+      render();
     } catch (e) {
-      if (!closed) {
-        feedback.textContent = e instanceof Error ? e.message : String(e);
+      failed(e);
+    }
+  }
+  async function loadEarlier() {
+    if (busy || loading || !capture || apiRoot) return;
+    const task = new AbortController();
+    loading = task;
+    feedback.className = "status";
+    feedback.textContent = "正在获取历史，可继续选择或导出网页记录。";
+    update();
+    try {
+      const candidate = await prepareHistory(
+        capture,
+        location.origin,
+        domSnapshot,
+        task.signal,
+        checkPage,
+        (n) => {
+          if (loading === task) feedback.textContent = `正在加载第 ${n} 页…`;
+        },
+      );
+      if (loading !== task) return;
+      if (candidate.status === "uncertain") {
+        pending = candidate;
         feedback.className = "warning";
-      }
-    } finally {
-      if (!closed) {
-        busy = false;
-        render();
-      }
+        feedback.textContent =
+          "可靠消息不足两条，无法核实分支。确认替换网页记录？无法匹配的选择不会保留。";
+        update();
+      } else applyHistory(candidate, false);
+    } catch (e) {
+      if (loading === task) failed(e);
     }
   }
   async function doExport() {
@@ -377,6 +414,7 @@ function open() {
         q = mode === "whole" || includeAll,
         a = visibleNow();
       if (!a.length || ((q || !!apiRoot) && !accepted)) return;
+      if (loading) cancelHistory();
       const title =
         mode === "answers" || a.every((m) => m.role === "assistant")
           ? "ChatGPT 回答选段"
@@ -441,7 +479,7 @@ function open() {
   }
   render();
   modes.focus();
-  loadEarlier();
+  void loadEarlier();
 }
 
 export { mount };
