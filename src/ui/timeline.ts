@@ -1,5 +1,5 @@
 import { route, timelineTurns, type TimelineTurn } from "../adapters/dom";
-import { capture, loadHistory, type Captured } from "../adapters/api";
+import { capture, type Captured } from "../adapters/api";
 import {
   activeTimelineMarker,
   conversationIdFromPath,
@@ -9,6 +9,7 @@ import {
   summarizeTimelineText,
   timelineLayout,
 } from "../domain/timeline";
+import { loadHistoryShared, peekHistory } from "../domain/history";
 import type { ContentNode, Message } from "../domain/model";
 import { timelineSheet } from "./timelineStyles";
 
@@ -70,6 +71,7 @@ interface ApiHistoryState {
   captured: Captured;
   records: Message[];
   loading?: AbortController;
+  failed?: boolean;
 }
 
 let ui: TimelineUI | null = null;
@@ -226,21 +228,32 @@ function syncApiHistory(): void {
     apiHistory = null;
     return;
   }
-  if (apiHistory?.captured === current) return;
-  apiHistory?.loading?.abort();
-  const state: ApiHistoryState = {
-    captured: current,
-    records: current.root.records,
-  };
-  apiHistory = state;
-  if (!current.root.info.has_previous_page) return;
+  if (apiHistory?.captured !== current) {
+    apiHistory?.loading?.abort();
+    apiHistory = {
+      captured: current,
+      records: current.root.records,
+    };
+  }
+  const state = apiHistory!;
+  const cached = peekHistory(current);
+  if (cached) {
+    if (state.records !== cached) {
+      state.records = cached;
+      state.loading = undefined;
+      state.failed = false;
+    }
+    return;
+  }
+  if (!current.root.info.has_previous_page || state.loading || state.failed)
+    return;
   const controller = new AbortController();
   state.loading = controller;
   const check = () => {
     if (controller.signal.aborted || capture?.current() !== current)
       throw new Error("会话已切换。");
   };
-  void loadHistory(
+  void loadHistoryShared(
     current,
     capture!.request.bind(capture!),
     location.origin,
@@ -252,10 +265,13 @@ function syncApiHistory(): void {
       if (controller.signal.aborted || capture?.current() !== current) return;
       state.records = records;
       state.loading = undefined;
+      state.failed = false;
       if (apiHistory === state) syncTimeline();
     })
     .catch(() => {
-      if (apiHistory === state) state.loading = undefined;
+      if (apiHistory !== state) return;
+      state.loading = undefined;
+      if (!controller.signal.aborted) state.failed = true;
     });
 }
 function sourceTurnsFrom(
@@ -1052,8 +1068,6 @@ export function setTimelineSuppressed(value: boolean) {
   if (value) {
     cancelPress();
     cancelScheduledFrame();
-    apiHistory?.loading?.abort();
-    if (apiHistory?.loading) apiHistory = null;
     applyVisibility();
   } else {
     syncTimeline();

@@ -11,6 +11,7 @@ vi.mock("../src/adapters/api", () => ({
   loadHistory: api.loadHistory,
 }));
 import { mountTimeline, syncTimeline } from "../src/ui/timeline";
+import { prepareHistory } from "../src/domain/history";
 
 const uid = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -239,4 +240,40 @@ it("hydrates older paginated history in the background", async () => {
   );
   expect(dots()[0].getAttribute("aria-label")).toContain("第 1 条提问：问题一");
   expect(dots()[4].getAttribute("aria-label")).toContain("第 5 条提问：问题五");
+});
+
+it("reuses the timeline's background history load when the export dialog prepares history", async () => {
+  const cap = captured(apiRecords([4, 5]), true);
+  api.capture.current.mockReturnValue(cap);
+  newUiFixture([4, 5]);
+  api.loadHistory.mockResolvedValue(apiRecords([1, 2, 3, 4, 5]));
+  mount();
+  await vi.waitFor(() => expect(dots()).toHaveLength(5));
+  expect(api.loadHistory).toHaveBeenCalledTimes(1);
+
+  const snapshot = [apiMessage(4), apiMessage(5)];
+  const candidate = await prepareHistory(
+    { current: () => cap, request: api.capture.request },
+    location.origin,
+    snapshot,
+    new AbortController().signal,
+    () => snapshot,
+    vi.fn(),
+  );
+  expect(api.loadHistory).toHaveBeenCalledTimes(1);
+  expect(candidate.status).toBe("matched");
+  const applied = candidate.apply(new Set([0, 1]), false);
+  expect(applied.records.map((entry) => entry.id)).toEqual([
+    uid(1),
+    `assistant-1`,
+    uid(2),
+    `assistant-2`,
+    uid(3),
+    `assistant-3`,
+    uid(4),
+    `assistant-4`,
+    uid(5),
+    `assistant-5`,
+  ]);
+  expect(applied.records).toHaveLength(10);
 });

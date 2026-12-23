@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.5.1
+// @version      0.5.2
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -2901,6 +2901,122 @@
       throw e;
     }
   }
+  const historyJobs = /* @__PURE__ */ new Map();
+  function abortReason(signal) {
+    return signal.reason ?? new Error("已取消。");
+  }
+  function removeSubscriber(root2, job, subscriber, error) {
+    if (!job.subscribers.delete(subscriber)) return;
+    subscriber.signal.removeEventListener("abort", subscriber.onAbort);
+    if (error !== void 0) subscriber.reject(error);
+    if (!job.subscribers.size) {
+      job.controller.abort(error ?? new Error("已取消。"));
+      historyJobs.delete(root2);
+    }
+  }
+  function startHistoryJob(root2, request, origin, job) {
+    const check = () => {
+      for (const subscriber of [...job.subscribers]) {
+        if (subscriber.signal.aborted) {
+          removeSubscriber(root2, job, subscriber, abortReason(subscriber.signal));
+          continue;
+        }
+        try {
+          subscriber.check();
+        } catch (error) {
+          removeSubscriber(root2, job, subscriber, error);
+        }
+      }
+      if (!job.subscribers.size) throw new Error("已取消。");
+    };
+    const progress = (pages) => {
+      job.pages = pages;
+      for (const subscriber of job.subscribers) {
+        try {
+          subscriber.progress(pages);
+        } catch {
+        }
+      }
+    };
+    void loadHistory(
+      root2,
+      request,
+      origin,
+      job.controller.signal,
+      check,
+      progress
+    ).then((records) => {
+      job.records = records;
+      const subscribers = [...job.subscribers];
+      job.subscribers.clear();
+      for (const subscriber of subscribers) {
+        subscriber.signal.removeEventListener("abort", subscriber.onAbort);
+        subscriber.resolve(records);
+      }
+    }).catch((error) => {
+      const subscribers = [...job.subscribers];
+      job.subscribers.clear();
+      historyJobs.delete(root2);
+      for (const subscriber of subscribers) {
+        subscriber.signal.removeEventListener("abort", subscriber.onAbort);
+        subscriber.reject(error);
+      }
+    });
+  }
+  function peekHistory(root2) {
+    return historyJobs.get(root2)?.records ?? null;
+  }
+  function loadHistoryShared(root2, request, origin, signal, check, progress) {
+    const existing = historyJobs.get(root2);
+    if (existing?.records) {
+      try {
+        if (signal.aborted) throw abortReason(signal);
+        check();
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      return Promise.resolve(existing.records);
+    }
+    let job = existing;
+    if (!job) {
+      for (const [key, old] of historyJobs)
+        if (key !== root2 && !old.subscribers.size) historyJobs.delete(key);
+      job = {
+        controller: new AbortController(),
+        subscribers: /* @__PURE__ */ new Set(),
+        pages: 0,
+        started: false
+      };
+      historyJobs.set(root2, job);
+    }
+    const ownJob = job;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(abortReason(signal));
+        return;
+      }
+      const subscriber = {
+        signal,
+        check,
+        progress,
+        resolve,
+        reject,
+        onAbort: () => removeSubscriber(root2, ownJob, subscriber, abortReason(signal))
+      };
+      ownJob.subscribers.add(subscriber);
+      signal.addEventListener("abort", subscriber.onAbort, { once: true });
+      if (ownJob.pages) {
+        try {
+          progress(ownJob.pages);
+        } catch {
+        }
+      }
+      if (!ownJob.started) {
+        ownJob.started = true;
+        startHistoryJob(root2, request, origin, ownJob);
+      }
+    });
+  }
   function verifyBranch(records, visible) {
     const anchors = visible.filter((m) => m.stableId);
     if (anchors.length) assertApiBranch(records, anchors);
@@ -2925,12 +3041,14 @@
       return visible;
     };
     validate();
-    const records = await loadHistory(
+    const records = await loadHistoryShared(
       root2,
       source.request.bind(source),
       origin,
       signal,
-      validate,
+      () => {
+        validate();
+      },
       progress
     );
     verifyBranch(records, snapshot);
@@ -4098,21 +4216,32 @@ label.msg-row:active{background:var(--brand-soft)}
       apiHistory = null;
       return;
     }
-    if (apiHistory?.captured === current) return;
-    apiHistory?.loading?.abort();
-    const state2 = {
-      captured: current,
-      records: current.root.records
-    };
-    apiHistory = state2;
-    if (!current.root.info.has_previous_page) return;
+    if (apiHistory?.captured !== current) {
+      apiHistory?.loading?.abort();
+      apiHistory = {
+        captured: current,
+        records: current.root.records
+      };
+    }
+    const state2 = apiHistory;
+    const cached = peekHistory(current);
+    if (cached) {
+      if (state2.records !== cached) {
+        state2.records = cached;
+        state2.loading = void 0;
+        state2.failed = false;
+      }
+      return;
+    }
+    if (!current.root.info.has_previous_page || state2.loading || state2.failed)
+      return;
     const controller = new AbortController();
     state2.loading = controller;
     const check = () => {
       if (controller.signal.aborted || capture?.current() !== current)
         throw new Error("会话已切换。");
     };
-    void loadHistory(
+    void loadHistoryShared(
       current,
       capture.request.bind(capture),
       location.origin,
@@ -4124,9 +4253,12 @@ label.msg-row:active{background:var(--brand-soft)}
       if (controller.signal.aborted || capture?.current() !== current) return;
       state2.records = records;
       state2.loading = void 0;
+      state2.failed = false;
       if (apiHistory === state2) syncTimeline();
     }).catch(() => {
-      if (apiHistory === state2) state2.loading = void 0;
+      if (apiHistory !== state2) return;
+      state2.loading = void 0;
+      if (!controller.signal.aborted) state2.failed = true;
     });
   }
   function sourceTurnsFrom(domTurns, apiTurns) {
@@ -4823,8 +4955,6 @@ label.msg-row:active{background:var(--brand-soft)}
     if (value) {
       cancelPress();
       cancelScheduledFrame();
-      apiHistory?.loading?.abort();
-      if (apiHistory?.loading) apiHistory = null;
       applyVisibility();
     } else {
       syncTimeline();
