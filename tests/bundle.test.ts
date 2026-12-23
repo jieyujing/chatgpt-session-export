@@ -38,6 +38,30 @@ it("installs bundle on fixture, opens UI, selects answer, and hands MD to browse
     button.click();
     expect(blobUrl).toHaveBeenCalledTimes(1);
     expect(click).toHaveBeenCalledTimes(1);
+    const all = [...shadow.querySelectorAll("button")].find(
+      (b) => b.textContent === "选择已加载的全部回答",
+    )!;
+    all.click();
+    expect(button.disabled).toBe(true);
+    const confirm = shadow.querySelector<HTMLInputElement>(".foot input")!;
+    confirm.click();
+    expect(button.disabled).toBe(false);
+    modes.value = "select";
+    modes.dispatchEvent(new w.Event("change"));
+    expect(confirm.checked).toBe(false);
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe("导出部分记录");
+    expect(
+      [...shadow.querySelectorAll<HTMLInputElement>(".row input")].map(
+        (e) => e.checked,
+      ),
+    ).toEqual([false, true]);
+    confirm.click();
+    button.click();
+    expect(click).toHaveBeenCalledTimes(2);
+    expect((click.mock.contexts[1] as HTMLAnchorElement).download).toMatch(
+      /回答选段-.*-部分\.md$/,
+    );
   } finally {
     w.close();
   }

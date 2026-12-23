@@ -198,7 +198,7 @@ function download(blob: Blob, name: string): void {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
-function print(out: ExportDocument): void {
+function print(out: ExportDocument, name = out.title): void {
   // Separate document; no DOM cloning or page chrome, and no script/content network.
   const w = window.open("about:blank", "_blank");
   if (!w) throw Error("浏览器阻止了打印页，请允许弹窗后重试。");
@@ -207,6 +207,7 @@ function print(out: ExportDocument): void {
     w.document.open();
     w.document.write(htmlFile(out));
     w.document.close();
+    w.document.title = name;
     w.focus();
     w.print();
   } catch (e) {

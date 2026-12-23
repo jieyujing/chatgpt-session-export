@@ -1,3 +1,10 @@
+import {
+  answerSelection,
+  eligible,
+  exportScope,
+  scopeLabels,
+  type ScopeMode,
+} from "../domain/exportScope";
 import { collect, streaming, pagemeta, route, state } from "../adapters/dom";
 import { htmlFile, markdown, plain, labels } from "../exporters/document";
 import { pngFiles, zipFiles, download, print } from "../exporters/files";
@@ -52,12 +59,12 @@ function open() {
     signal = controller.signal;
   let ms = collect(),
     domSnapshot = ms,
-    mode = "whole",
+    mode: ScopeMode = "whole",
     selected = new Set<number>(),
     accepted = false,
     closed = false,
     busy = false,
-    includeAll = false;
+    bulkAnswers = false;
   const prior = doc.activeElement;
   activeUrl = url;
   closeActive = close;
@@ -75,11 +82,7 @@ function open() {
   const controls = E("div", "", "line"),
     modes = E("select");
   modes.setAttribute("aria-label", "导出范围");
-  for (const [v, t] of [
-    ["whole", "整段会话"],
-    ["select", "选择问答"],
-    ["answers", "仅选回答"],
-  ]) {
+  for (const [v, t] of Object.entries(scopeLabels)) {
     const e = E("option", t);
     e.value = v;
     modes.append(e);
@@ -95,16 +98,14 @@ function open() {
       if (pending) applyHistory(pending, true);
     }),
     all = button("选择已加载的全部回答", () => {
-      selected = new Set(
-        ms.flatMap((m, i) => (m.role === "assistant" ? [i] : [])),
-      );
-      includeAll = true;
+      selected = answerSelection(ms);
+      bulkAnswers = true;
       accepted = false;
       render();
     });
   const clear = button("清空选择", () => {
     selected.clear();
-    includeAll = false;
+    bulkAnswers = false;
     accepted = false;
     render();
   });
@@ -132,13 +133,6 @@ function open() {
   actions.append(format, run);
   foot.append(selection, confirmation, actions, feedback);
   pane.append(top, controls, msg, list, foot);
-  const visibleNow = () =>
-    mode === "whole"
-      ? ms
-      : ms.filter(
-          (m, i) =>
-            selected.has(i) && (mode !== "answers" || m.role === "assistant"),
-        );
   let apiRoot: Captured | null = null;
   const checkPage = () => {
     throwIfAborted(signal);
@@ -188,13 +182,10 @@ function open() {
     }
   });
   modes.addEventListener("change", () => {
-    mode = modes.value;
+    if (!Object.hasOwn(scopeLabels, modes.value)) return;
+    mode = modes.value as ScopeMode;
     accepted = false;
-    includeAll = false;
-    if (mode === "answers")
-      selected = new Set(
-        [...selected].filter((i) => ms[i]?.role === "assistant"),
-      );
+    if (mode === "answers") selected = answerSelection(ms, selected);
     render();
   });
   affirm.addEventListener("change", () => {
@@ -202,16 +193,25 @@ function open() {
     update();
   });
   format.addEventListener("change", update);
+  function currentScope() {
+    return exportScope({
+      messages: ms,
+      mode,
+      selected,
+      bulkAnswers,
+      historyApplied: !!apiRoot,
+      accepted,
+      busy,
+      printPreview: format.value === "PDF",
+    });
+  }
   function update() {
-    const a = visibleNow(),
-      uq = a.filter((m) => m.role === "user").length,
-      ap = a.length - uq,
-      q = mode === "whole" || includeAll;
+    const scope = currentScope();
     selection.textContent =
       "已选 " +
-      uq +
+      scope.questions +
       " 个问题、" +
-      ap +
+      scope.answers +
       " 个回答 · " +
       (apiRoot
         ? uncertain
@@ -219,22 +219,17 @@ function open() {
           : "页面锚点已匹配，历史分支未独立核实"
         : "当前可见分支") +
       " · 不含附件原件";
-    confirmation.style.display = q || apiRoot ? "flex" : "none";
+    confirmation.style.display = scope.partial ? "flex" : "none";
     affirm.checked = accepted;
     affirm.disabled = busy;
-    run.disabled = busy || !a.length || ((q || !!apiRoot) && !accepted);
+    run.disabled = !scope.prepare;
     format.disabled = busy;
     modes.disabled = busy;
     load.hidden = !!apiRoot;
     load.disabled = busy;
     load.textContent = loading ? "取消加载" : "重试加载历史";
     useHistory.hidden = !pending;
-    run.textContent =
-      format.value === "PDF"
-        ? "打开 PDF 打印预览"
-        : q || apiRoot
-          ? "导出部分记录"
-          : "导出选段";
+    run.textContent = scope.action;
     all.hidden = mode !== "answers";
     all.disabled = busy;
     clear.hidden = mode === "whole";
@@ -257,7 +252,7 @@ function open() {
         ),
       );
     const changed = () => {
-      includeAll = false;
+      bulkAnswers = false;
       accepted = false;
       update();
     };
@@ -275,9 +270,7 @@ function open() {
       return c;
     }
     for (const [j, g] of rounds.entries()) {
-      const ids = g.filter(
-        (i) => mode !== "answers" || ms[i].role === "assistant",
-      );
+      const ids = g.filter((i) => eligible(mode, ms[i]));
       if (!ids.length) continue;
       const card = E("div", "", "round"),
         title = E("label", "", "line");
@@ -366,7 +359,7 @@ function open() {
       loading = null;
       pending = null;
       accepted = false;
-      includeAll = false;
+      bulkAnswers = false;
       feedback.className = lost || uncertain ? "warning" : "status";
       feedback.textContent =
         `已加载 ${ms.length} 条记录，历史完整性未核实。` +
@@ -407,39 +400,19 @@ function open() {
     }
   }
   async function doExport() {
-    if (busy) return;
+    const { prepare } = currentScope();
+    if (!prepare) return;
     try {
       check();
-      const f = format.value,
-        q = mode === "whole" || includeAll,
-        a = visibleNow();
-      if (!a.length || ((q || !!apiRoot) && !accepted)) return;
+      const f = format.value;
+      const { out, name } = prepare(new Date());
       if (loading) cancelHistory();
-      const title =
-        mode === "answers" || a.every((m) => m.role === "assistant")
-          ? "ChatGPT 回答选段"
-          : mode === "whole"
-            ? "ChatGPT 会话记录"
-            : "ChatGPT 问答选段";
-      const date = new Date(),
-        meta =
-          (q || apiRoot ? "部分记录（历史完整性及分支未独立核实）" : "选段") +
-          " · " +
-          a.length +
-          " 条 · " +
-          date.toLocaleString("zh-CN", { hour12: false });
-      const out = { title, meta, ms: a },
-        name =
-          title.replaceAll(" ", "-") +
-          "-" +
-          date.toISOString().slice(0, 10) +
-          (q || apiRoot ? "-部分" : "");
       busy = true;
       feedback.className = "status";
       feedback.textContent = "正在准备本地文件…";
       render();
       if (f === "PDF") {
-        print(out);
+        print(out, name);
         feedback.textContent =
           "请在打印预览选择「另存为 PDF」。关闭预览不代表已保存。";
       } else {

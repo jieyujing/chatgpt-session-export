@@ -34,7 +34,8 @@ it("opens an isolated print document, writes HTML, invokes print", () => {
     .spyOn(window, "open")
     .mockReturnValue(fake as unknown as Window);
   try {
-    print({ title: "PDF", meta: "partial", ms: [] });
+    print({ title: "PDF", meta: "partial", ms: [] }, "PDF-部分");
+    expect(fake.document).toHaveProperty("title", "PDF-部分");
     expect(fake.opener).toBeNull();
     expect(fake.document.write).toHaveBeenCalledWith(
       expect.stringContaining("<title>PDF</title>"),

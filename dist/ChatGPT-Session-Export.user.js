@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.3.1
+// @version      0.3.2
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -585,6 +585,60 @@
     return mergePages(chain);
   }
   const capture = typeof window !== "undefined" ? new FetchCapture(window) : null;
+  const scopeLabels = {
+    whole: "整段会话",
+    select: "选择问答",
+    answers: "仅选回答"
+  };
+  function eligible(mode, message) {
+    return mode !== "answers" || message.role === "assistant";
+  }
+  function answerSelection(messages, previous) {
+    return new Set(
+      messages.flatMap(
+        (m, i) => eligible("answers", m) && (!previous || previous.has(i)) ? [i] : []
+      )
+    );
+  }
+  function exportScope(state2) {
+    const {
+      messages,
+      mode,
+      selected,
+      bulkAnswers,
+      historyApplied,
+      accepted,
+      busy,
+      printPreview
+    } = state2;
+    const records = messages.filter(
+      (m, i) => mode === "whole" || selected.has(i) && eligible(mode, m)
+    );
+    const questions = records.filter((m) => m.role === "user").length;
+    const answers = records.length - questions;
+    const partial = mode === "whole" || bulkAnswers || historyApplied;
+    const ready = !busy && records.length > 0 && (!partial || accepted);
+    const action = printPreview ? "打开 PDF 打印预览" : partial ? "导出部分记录" : "导出选段";
+    function prepare(date) {
+      const title = mode === "whole" ? "ChatGPT 会话记录" : questions === 0 ? "ChatGPT 回答选段" : "ChatGPT 问答选段";
+      const label = partial ? "部分记录（历史完整性及分支未独立核实）" : "选段";
+      const meta = `${label} · ${records.length} 条 · ${date.toLocaleString("zh-CN", { hour12: false })}`;
+      const day = [
+        date.getFullYear(),
+        String(date.getMonth() + 1).padStart(2, "0"),
+        String(date.getDate()).padStart(2, "0")
+      ].join("-");
+      const name = `${title.replaceAll(" ", "-")}-${day}${partial ? "-部分" : ""}`;
+      return { out: { title, meta, ms: records }, name };
+    }
+    return {
+      questions,
+      answers,
+      partial,
+      action,
+      prepare: ready ? prepare : null
+    };
+  }
   const doc$2 = document, scope = "[data-message-author-role]", route = () => /^\/(?:g\/[^/]+\/)?c\/[a-z0-9-]+\/?$/i.test(location.pathname);
   const state = () => location.origin + location.pathname;
   const keep = new Set(
@@ -1010,7 +1064,7 @@
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 12e4);
   }
-  function print(out) {
+  function print(out, name = out.title) {
     const w = window.open("about:blank", "_blank");
     if (!w) throw Error("浏览器阻止了打印页，请允许弹窗后重试。");
     try {
@@ -1018,6 +1072,7 @@
       w.document.open();
       w.document.write(htmlFile(out));
       w.document.close();
+      w.document.title = name;
       w.focus();
       w.print();
     } catch (e) {
@@ -1107,7 +1162,7 @@
     if (!route() || activeModal || !root) return;
     const shadow = root;
     const url = state(), controller = new AbortController(), signal = controller.signal;
-    let ms = collect(), domSnapshot = ms, mode = "whole", selected = /* @__PURE__ */ new Set(), accepted = false, closed = false, busy = false, includeAll = false;
+    let ms = collect(), domSnapshot = ms, mode = "whole", selected = /* @__PURE__ */ new Set(), accepted = false, closed = false, busy = false, bulkAnswers = false;
     const prior = doc.activeElement;
     activeUrl = url;
     closeActive = close;
@@ -1122,11 +1177,7 @@
     top.append(head, button("关闭", close));
     const controls = E("div", "", "line"), modes = E("select");
     modes.setAttribute("aria-label", "导出范围");
-    for (const [v, t] of [
-      ["whole", "整段会话"],
-      ["select", "选择问答"],
-      ["answers", "仅选回答"]
-    ]) {
+    for (const [v, t] of Object.entries(scopeLabels)) {
       const e = E("option", t);
       e.value = v;
       modes.append(e);
@@ -1138,16 +1189,14 @@
     }), useHistory = button("确认使用未核实的历史", () => {
       if (pending) applyHistory(pending, true);
     }), all = button("选择已加载的全部回答", () => {
-      selected = new Set(
-        ms.flatMap((m, i) => m.role === "assistant" ? [i] : [])
-      );
-      includeAll = true;
+      selected = answerSelection(ms);
+      bulkAnswers = true;
       accepted = false;
       render();
     });
     const clear = button("清空选择", () => {
       selected.clear();
-      includeAll = false;
+      bulkAnswers = false;
       accepted = false;
       render();
     });
@@ -1167,9 +1216,6 @@
     actions.append(format, run);
     foot.append(selection, confirmation, actions, feedback);
     pane.append(top, controls, msg, list, foot);
-    const visibleNow = () => mode === "whole" ? ms : ms.filter(
-      (m, i) => selected.has(i) && (mode !== "answers" || m.role === "assistant")
-    );
     let apiRoot = null;
     const checkPage = () => {
       throwIfAborted(signal);
@@ -1217,13 +1263,10 @@
       }
     });
     modes.addEventListener("change", () => {
+      if (!Object.hasOwn(scopeLabels, modes.value)) return;
       mode = modes.value;
       accepted = false;
-      includeAll = false;
-      if (mode === "answers")
-        selected = new Set(
-          [...selected].filter((i) => ms[i]?.role === "assistant")
-        );
+      if (mode === "answers") selected = answerSelection(ms, selected);
       render();
     });
     affirm.addEventListener("change", () => {
@@ -1231,20 +1274,32 @@
       update();
     });
     format.addEventListener("change", update);
+    function currentScope() {
+      return exportScope({
+        messages: ms,
+        mode,
+        selected,
+        bulkAnswers,
+        historyApplied: !!apiRoot,
+        accepted,
+        busy,
+        printPreview: format.value === "PDF"
+      });
+    }
     function update() {
-      const a = visibleNow(), uq = a.filter((m) => m.role === "user").length, ap = a.length - uq, q = mode === "whole" || includeAll;
-      selection.textContent = "已选 " + uq + " 个问题、" + ap + " 个回答 · " + (apiRoot ? uncertain ? "历史分支未核实" : "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") + " · 不含附件原件";
-      confirmation.style.display = q || apiRoot ? "flex" : "none";
+      const scope2 = currentScope();
+      selection.textContent = "已选 " + scope2.questions + " 个问题、" + scope2.answers + " 个回答 · " + (apiRoot ? uncertain ? "历史分支未核实" : "页面锚点已匹配，历史分支未独立核实" : "当前可见分支") + " · 不含附件原件";
+      confirmation.style.display = scope2.partial ? "flex" : "none";
       affirm.checked = accepted;
       affirm.disabled = busy;
-      run.disabled = busy || !a.length || (q || !!apiRoot) && !accepted;
+      run.disabled = !scope2.prepare;
       format.disabled = busy;
       modes.disabled = busy;
       load.hidden = !!apiRoot;
       load.disabled = busy;
       load.textContent = loading ? "取消加载" : "重试加载历史";
       useHistory.hidden = !pending;
-      run.textContent = format.value === "PDF" ? "打开 PDF 打印预览" : q || apiRoot ? "导出部分记录" : "导出选段";
+      run.textContent = scope2.action;
       all.hidden = mode !== "answers";
       all.disabled = busy;
       clear.hidden = mode === "whole";
@@ -1266,7 +1321,7 @@
           )
         );
       const changed = () => {
-        includeAll = false;
+        bulkAnswers = false;
         accepted = false;
         update();
       };
@@ -1280,9 +1335,7 @@
         return c;
       }
       for (const [j, g] of rounds.entries()) {
-        const ids = g.filter(
-          (i) => mode !== "answers" || ms[i].role === "assistant"
-        );
+        const ids = g.filter((i) => eligible(mode, ms[i]));
         if (!ids.length) continue;
         const card = E("div", "", "round"), title = E("label", "", "line");
         if (mode === "select" && ids.length > 1) {
@@ -1357,7 +1410,7 @@
         loading = null;
         pending = null;
         accepted = false;
-        includeAll = false;
+        bulkAnswers = false;
         feedback.className = lost || uncertain ? "warning" : "status";
         feedback.textContent = `已加载 ${ms.length} 条记录，历史完整性未核实。` + (lost ? `${lost} 条选择无法可靠匹配，请重新选择。` : "");
         render();
@@ -1395,21 +1448,19 @@
       }
     }
     async function doExport() {
-      if (busy) return;
+      const { prepare } = currentScope();
+      if (!prepare) return;
       try {
         check();
-        const f = format.value, q = mode === "whole" || includeAll, a = visibleNow();
-        if (!a.length || (q || !!apiRoot) && !accepted) return;
+        const f = format.value;
+        const { out, name } = prepare(/* @__PURE__ */ new Date());
         if (loading) cancelHistory();
-        const title = mode === "answers" || a.every((m) => m.role === "assistant") ? "ChatGPT 回答选段" : mode === "whole" ? "ChatGPT 会话记录" : "ChatGPT 问答选段";
-        const date = /* @__PURE__ */ new Date(), meta = (q || apiRoot ? "部分记录（历史完整性及分支未独立核实）" : "选段") + " · " + a.length + " 条 · " + date.toLocaleString("zh-CN", { hour12: false });
-        const out = { title, meta, ms: a }, name = title.replaceAll(" ", "-") + "-" + date.toISOString().slice(0, 10) + (q || apiRoot ? "-部分" : "");
         busy = true;
         feedback.className = "status";
         feedback.textContent = "正在准备本地文件…";
         render();
         if (f === "PDF") {
-          print(out);
+          print(out, name);
           feedback.textContent = "请在打印预览选择「另存为 PDF」。关闭预览不代表已保存。";
         } else {
           let file, ext = f.toLowerCase();
