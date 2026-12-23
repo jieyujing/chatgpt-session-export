@@ -12,9 +12,11 @@
 
 安装预构建脚本不需要 Node.js。脚本管理器需要能从 `cdn.jsdelivr.net` 获取依赖。
 
-### 更新到 0.4.0
+### 更新到 0.4.1
 
 界面已按[交互设计](design/export-dialog/README.md)落地：范围分段、格式卡、历史与导出独立反馈、文件名预览、PNG 进度与取消，以及移动端抽屉。已安装旧版的用户请重新点击上面的安装链接更新脚本，再刷新 ChatGPT 对话页；无需安装新的依赖。
+
+0.4.1 修复导出中的图示与组件解析：静态 `{#each ...}` 循环现在在不执行任何模板代码的前提下展开为普通 SVG；`<grid>`、`<title>`、`<button>` 等声明式组件转为静态排版，卡片中的简单强调、链接和未导出附件也有可读呈现。无法静态转换的模板会显示占位提示，不再把模板语法或坐标表达式当作图示内容导出。
 
 ## 导出会话
 
@@ -93,6 +95,7 @@ npm run check
 | [网页](src/adapters/dom.ts) · [接口](src/adapters/api.ts) | 提取可见消息、检测路由和生成状态、捕获请求、解码和分页 |
 | [消息模型](src/domain/model.ts) · [操作控制](src/domain/operations.ts) | 校验消息顺序、分页重叠、快照与选择；处理取消、超时和 PNG 分段 |
 | [组件解析](src/parser/components.ts) · [文档生成](src/exporters/document.ts) | 转换特殊组件，生成 Markdown 和 HTML，处理公式 |
+| [静态模板展开](src/parser/staticTemplates.ts) | 有限、无执行能力的循环与字面量求值，安全展开 SVG 图示 |
 | [文件输出](src/exporters/files.ts) | PNG 长图渲染与拼接、下载和 PDF 打印 |
 
 自动化测试覆盖分支与分页冲突、取消与超时、请求竞态、文档转换、模拟下载与打印、PNG 长图布局与拼接、ZIP 校验。它们不能替代真实浏览器验收。发布前应在已登录的 ChatGPT 页面检查历史加载、分支切换、长会话性能，并打开实际生成的图片和 PDF 核对内容。

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ChatGPT 单会话导出
 // @namespace    local.chat-session-export
-// @version      0.4.0
+// @version      0.4.1
 // @description  当前分支独立选择问答，本地导出 MD、HTML、PNG、PDF
 // @match        https://chatgpt.com/*
 // @grant        none
@@ -37,6 +37,532 @@
  */
 (function() {
   "use strict";
+  class TemplateSyntaxError extends Error {
+    constructor(message) {
+      super(message);
+      this.name = "TemplateSyntaxError";
+    }
+  }
+  const MAX_DEPTH = 32;
+  const MAX_ITERATIONS = 1024;
+  const MAX_OUTPUT = 1024 * 1024;
+  const forbidden = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
+  function fail(message) {
+    throw new TemplateSyntaxError(message);
+  }
+  const isObject = (v) => typeof v === "object" && v !== null;
+  const own = (value, key) => {
+    if (forbidden.has(key) || value == null) return false;
+    return typeof value === "string" || typeof value === "number" || Array.isArray(value) || isObject(value) ? Object.prototype.hasOwnProperty.call(value, key) : false;
+  };
+  function property(value, key) {
+    if (!own(value, key)) fail("不支持的属性访问");
+    const result = value[key];
+    if (typeof result === "function") fail("不支持函数调用");
+    return result;
+  }
+  function textValue(value) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+      return String(value);
+    if (value === null || value === void 0) return "";
+    return fail("不支持的模板值");
+  }
+  function attrValue(value) {
+    if (value === null || value === void 0) return fail("不支持的属性值");
+    return textValue(value);
+  }
+  const escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  class LiteralParser {
+    constructor(source, scope2, depth = 0) {
+      this.source = source;
+      this.scope = scope2;
+      if (depth > MAX_DEPTH || source.length > 16384) fail("表达式过于复杂");
+      this.depth = depth;
+    }
+    source;
+    scope;
+    i = 0;
+    depth;
+    nested(work) {
+      if (this.depth >= MAX_DEPTH) fail("表达式嵌套过深");
+      this.depth++;
+      try {
+        return work();
+      } finally {
+        this.depth--;
+      }
+    }
+    parse() {
+      const value = this.additive();
+      this.space();
+      if (this.i !== this.source.length) fail("不支持的表达式");
+      return value;
+    }
+    space() {
+      while (/\s/.test(this.source[this.i] ?? "")) this.i++;
+    }
+    take(s) {
+      this.space();
+      if (this.source.startsWith(s, this.i)) {
+        this.i += s.length;
+        return true;
+      }
+      return false;
+    }
+    expect(s) {
+      if (!this.take(s)) fail("表达式不完整");
+    }
+    additive() {
+      let left = this.multiplicative();
+      while (true) {
+        const op = this.take("+") ? "+" : this.take("-") ? "-" : "";
+        if (!op) return left;
+        const right = this.multiplicative();
+        if (op === "+" && (typeof left === "string" || typeof right === "string"))
+          left = textValue(left) + textValue(right);
+        else {
+          if (typeof left !== "number" || typeof right !== "number" || !Number.isFinite(left) || !Number.isFinite(right))
+            fail("运算类型不支持");
+          left = op === "+" ? left + right : left - right;
+          if (!Number.isFinite(left)) fail("运算结果无效");
+        }
+      }
+    }
+    multiplicative() {
+      let left = this.unary();
+      while (true) {
+        const op = this.take("*") ? "*" : this.take("/") ? "/" : this.take("%") ? "%" : "";
+        if (!op) return left;
+        const right = this.unary();
+        if (typeof left !== "number" || typeof right !== "number" || !Number.isFinite(left) || !Number.isFinite(right))
+          fail("运算类型不支持");
+        if ((op === "/" || op === "%") && right === 0) fail("无效的除以零");
+        left = op === "*" ? left * right : op === "/" ? left / right : left % right;
+        if (!Number.isFinite(left)) fail("运算结果无效");
+      }
+    }
+    unary() {
+      if (this.take("-")) {
+        const n = this.nested(() => this.unary());
+        if (typeof n !== "number") fail("需要数字");
+        return -n;
+      }
+      if (this.take("+")) {
+        const n = this.nested(() => this.unary());
+        if (typeof n !== "number") fail("需要数字");
+        return n;
+      }
+      if (this.take("!")) return !this.nested(() => this.unary());
+      return this.member();
+    }
+    member() {
+      let value = this.primary();
+      while (true) {
+        if (this.take(".")) {
+          this.space();
+          const m = /^[A-Za-z_$][\w$]*/.exec(this.source.slice(this.i));
+          if (!m) fail("属性名无效");
+          this.i += m[0].length;
+          value = property(value, m[0]);
+        } else if (this.take("[")) {
+          const key = this.additive();
+          this.expect("]");
+          if (typeof key !== "string" && typeof key !== "number")
+            fail("不支持的属性键");
+          value = property(value, String(key));
+        } else return value;
+      }
+    }
+    primary() {
+      this.space();
+      const c = this.source[this.i];
+      if (c === "(") {
+        this.i++;
+        const value = this.nested(() => this.additive());
+        this.expect(")");
+        return value;
+      }
+      if (c === "[") {
+        this.i++;
+        const out = [];
+        while (!this.take("]")) {
+          out.push(this.nested(() => this.additive()));
+          if (!this.take(",")) {
+            this.expect("]");
+            break;
+          }
+        }
+        return out;
+      }
+      if (c === "{") {
+        this.i++;
+        const out = /* @__PURE__ */ Object.create(null);
+        while (!this.take("}")) {
+          this.space();
+          let key;
+          const first = this.source[this.i];
+          if (first === '"' || first === "'" || first === "`")
+            key = this.string();
+          else {
+            const m2 = /^[A-Za-z_$][\w$]*|^\d+/.exec(this.source.slice(this.i));
+            if (!m2) fail("属性键无效");
+            this.i += m2[0].length;
+            key = m2[0];
+          }
+          if (forbidden.has(key)) fail("属性键不允许");
+          if (this.take(":")) out[key] = this.nested(() => this.additive());
+          else {
+            if (!this.scope.has(key)) fail("不支持的属性简写");
+            out[key] = this.scope.get(key);
+          }
+          if (!this.take(",")) {
+            this.expect("}");
+            break;
+          }
+        }
+        return out;
+      }
+      if (c === '"' || c === "'" || c === "`") return this.string();
+      if (c !== void 0 && /[0-9.]/.test(c)) {
+        const m2 = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(
+          this.source.slice(this.i)
+        );
+        if (!m2) fail("数字无效");
+        this.i += m2[0].length;
+        const n = Number(m2[0]);
+        if (!Number.isFinite(n)) fail("数字无效");
+        return n;
+      }
+      const m = /^[A-Za-z_$][\w$]*/.exec(this.source.slice(this.i));
+      if (!m) return fail("不支持的表达式");
+      this.i += m[0].length;
+      if (m[0] === "true") return true;
+      if (m[0] === "false") return false;
+      if (m[0] === "null") return null;
+      if (m[0] === "undefined") return void 0;
+      if (!this.scope.has(m[0])) fail("未知模板变量");
+      return this.scope.get(m[0]);
+    }
+    string() {
+      const quote = this.source[this.i++];
+      let out = "";
+      if (quote === "`") {
+        while (this.i < this.source.length) {
+          const c = this.source[this.i++];
+          if (c === "`") return out;
+          if (c === "\\") {
+            out += this.escape();
+            continue;
+          }
+          if (c === "$" && this.source[this.i] === "{") {
+            this.i++;
+            let depth = 1, start = this.i;
+            while (this.i < this.source.length && depth) {
+              const ch = this.source[this.i++];
+              if (ch === '"' || ch === "'" || ch === "`") {
+                this.skipString(ch);
+                continue;
+              }
+              if (ch === "{") depth++;
+              else if (ch === "}") depth--;
+              if (!depth) break;
+            }
+            if (depth) fail("模板字符串未结束");
+            out += textValue(
+              new LiteralParser(
+                this.source.slice(start, this.i - 1),
+                this.scope,
+                this.depth + 1
+              ).parse()
+            );
+            continue;
+          }
+          out += c;
+        }
+        fail("模板字符串未结束");
+      }
+      while (this.i < this.source.length) {
+        const c = this.source[this.i++];
+        if (c === quote) return out;
+        if (c === "\\") out += this.escape();
+        else if (c === "\n" || c === "\r") fail("字符串未结束");
+        else out += c;
+      }
+      fail("字符串未结束");
+    }
+    skipString(quote) {
+      while (this.i < this.source.length) {
+        const c = this.source[this.i++];
+        if (c === "\\") this.i++;
+        else if (c === quote) return;
+      }
+      fail("字符串未结束");
+    }
+    escape() {
+      const c = this.source[this.i++] ?? "";
+      const map = {
+        n: "\n",
+        r: "\r",
+        t: "	",
+        b: "\b",
+        f: "\f",
+        v: "\v",
+        "0": "\0"
+      };
+      if (c in map) return map[c];
+      if (c === "u" || c === "x") {
+        const length = c === "u" ? 4 : 2, hex = this.source.slice(this.i, this.i + length);
+        if (!new RegExp(`^[0-9a-fA-F]{${length}}$`).test(hex)) fail("无效转义");
+        this.i += length;
+        return String.fromCodePoint(parseInt(hex, 16));
+      }
+      return c;
+    }
+  }
+  function braceEnd(s, start) {
+    let depth = 0;
+    for (let i = start; i < s.length; i++) {
+      const c = s[i];
+      if (c === '"' || c === "'" || c === "`") {
+        for (i++; i < s.length; i++) {
+          if (s[i] === "\\") i++;
+          else if (s[i] === c) break;
+        }
+        if (i >= s.length) fail("引号未结束");
+      } else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) return i;
+    }
+    return fail("花括号未结束");
+  }
+  function tagEnd(s, start) {
+    let quote = "";
+    for (let i = start + 1; i < s.length; i++) {
+      const c = s[i];
+      if (quote) {
+        if (c === "\\") i++;
+        else if (c === quote) quote = "";
+      } else if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === ">") return i;
+      else if (c === "<") return -1;
+    }
+    return -1;
+  }
+  function scopeFor(vars, names, values) {
+    const next = new Map(vars);
+    names.forEach((name, i) => {
+      if (forbidden.has(name)) fail("不支持的变量名");
+      next.set(name, values[i]);
+    });
+    return next;
+  }
+  function evalExpr(expr, scope2) {
+    return new LiteralParser(expr, scope2).parse();
+  }
+  function legacyExpression(value, scope2) {
+    const trimmed = value.trim();
+    if (!scope2.size || !/^[A-Za-z_$][\w$]*(?:\s*[+\-*/]|[.[])/.test(trimmed))
+      return null;
+    try {
+      return attrValue(evalExpr(trimmed, scope2));
+    } catch {
+      return null;
+    }
+  }
+  function interpolateString(value, scope2, quote) {
+    let out = "";
+    for (let i = 0; i < value.length; ) {
+      if (value[i] === "$" && value[i + 1] === "{") {
+        i++;
+        continue;
+      }
+      if (value[i] === "{") {
+        const end = braceEnd(value, i);
+        const text = attrValue(evalExpr(value.slice(i + 1, end), scope2));
+        if (text.includes(quote)) fail("属性值引号冲突");
+        out += text;
+        i = end + 1;
+      } else {
+        const c = value[i++];
+        if (c === quote) fail("属性值引号冲突");
+        out += c;
+      }
+    }
+    return out;
+  }
+  function expandTag(raw, scope2) {
+    const m = /^<\s*([A-Za-z][\w:.-]*)/.exec(raw);
+    if (!m || /^<\s*\//.test(raw)) return raw;
+    let out = raw.slice(0, m[0].length);
+    let i = m[0].length;
+    const end = raw.length - 1;
+    while (i < end) {
+      const c = raw[i];
+      if (c === '"' || c === "'") {
+        const stop = raw.indexOf(c, i + 1);
+        if (stop < 0 || stop > end) fail("属性引号未结束");
+        let value = raw.slice(i + 1, stop);
+        if (value.includes("{")) value = interpolateString(value, scope2, c);
+        else {
+          const legacy = legacyExpression(value, scope2);
+          if (legacy !== null) {
+            if (legacy.includes('"') && legacy.includes("'"))
+              fail("属性值引号冲突");
+            const delim = legacy.includes('"') ? "'" : '"';
+            out += delim + legacy + delim;
+            i = stop + 1;
+            continue;
+          }
+        }
+        out += c + value + c;
+        i = stop + 1;
+      } else if (c === "{") {
+        const stop = braceEnd(raw, i);
+        const value = attrValue(evalExpr(raw.slice(i + 1, stop), scope2));
+        if (value.includes('"') && value.includes("'")) fail("属性值引号冲突");
+        const delim = value.includes('"') ? "'" : '"';
+        const before = /^(.*?)(\s+)([A-Za-z_:][\w:.-]*)(\s*)=\s*$/.exec(out);
+        if (!before) fail("不支持的属性表达式");
+        out = before[1] + before[2] + before[3] + before[4] + "=" + delim + value + delim;
+        i = stop + 1;
+      } else {
+        out += c;
+        i++;
+      }
+    }
+    return out + raw.slice(end);
+  }
+  function eachBounds(s, start) {
+    let depth = 1;
+    for (let i = start; i < s.length; ) {
+      if (s.startsWith("<!--", i)) {
+        const end = s.indexOf("-->", i + 4);
+        if (end < 0) fail("注释未结束");
+        i = end + 3;
+        continue;
+      }
+      if (s[i] === "<") {
+        const m = /^<\s*([A-Za-z][\w:.-]*)/.exec(s.slice(i));
+        const end = tagEnd(s, i);
+        if (!m || end < 0) {
+          i++;
+          continue;
+        }
+        if (/^<\s*(?:style|script)\b/i.test(s.slice(i)) && !/\/\s*>$/.test(s.slice(i, end + 1))) {
+          const close = new RegExp(`</${m[1]}\\s*>`, "i").exec(s.slice(end + 1));
+          if (!close) fail("原始文本块未结束");
+          i = end + 1 + close.index + close[0].length;
+          continue;
+        }
+        i = end + 1;
+        continue;
+      }
+      if (s.startsWith("{#each", i)) {
+        const header = s.slice(i, braceEnd(s, i) + 1);
+        if (!/^\s*\{#each[\s]/.test(header)) fail("不支持块");
+        depth++;
+        i += header.length;
+        continue;
+      }
+      const closing = /^\s*\{\s*\/each\s*\}/.exec(s.slice(i));
+      if (closing) {
+        if (--depth === 0)
+          return {
+            bodyEnd: i,
+            bodyStart: start,
+            closeEnd: i + closing[0].length
+          };
+        i += closing[0].length;
+        continue;
+      }
+      i++;
+    }
+    return fail("each 块未闭合");
+  }
+  function range(s, scope2, context, depth) {
+    if (depth > MAX_DEPTH) fail("模板嵌套过深");
+    let out = "";
+    const add = (v) => {
+      context.chars += v.length;
+      if (context.chars > MAX_OUTPUT) fail("模板输出过大");
+      out += v;
+    };
+    for (let i = 0; i < s.length; ) {
+      if (s.startsWith("{#each", i)) {
+        const headerEnd = braceEnd(s, i);
+        const header = s.slice(i + 6, headerEnd).match(
+          /^([\s\S]*?)\s+as\s+([A-Za-z_$][\w$]*)(?:\s*,\s*([A-Za-z_$][\w$]*))?\s*$/
+        );
+        if (!header) fail("不支持的解构或 each 语法");
+        const list = evalExpr(header[1], scope2);
+        if (!Array.isArray(list)) fail("each 需要数组");
+        if (list.length > MAX_ITERATIONS || context.iterations + list.length > MAX_ITERATIONS)
+          fail("循环次数过多");
+        const bounds = eachBounds(s, headerEnd + 1);
+        const body = s.slice(bounds.bodyStart, bounds.bodyEnd);
+        const names = header[3] ? [header[2], header[3]] : [header[2]];
+        for (let j = 0; j < list.length; j++) {
+          context.iterations++;
+          add(
+            range(body, scopeFor(scope2, names, [list[j], j]), context, depth + 1)
+          );
+        }
+        i = bounds.closeEnd;
+        continue;
+      }
+      if (/^\s*\{\s*\/each\s*\}/.test(s.slice(i))) fail("多余的 each 闭合");
+      if (s.startsWith("<!--", i)) {
+        const end = s.indexOf("-->", i + 4);
+        if (end < 0) fail("注释未结束");
+        add(s.slice(i, end + 3));
+        i = end + 3;
+        continue;
+      }
+      if (s[i] === "<") {
+        const end = tagEnd(s, i);
+        if (end < 0) {
+          add(s[i++]);
+          continue;
+        }
+        const tag = s.slice(i, end + 1);
+        const rawText = /^<\s*(style|script)\b/i.exec(tag);
+        if (rawText && !/\/\s*>$/.test(tag)) {
+          const closing = new RegExp(`</${rawText[1]}\\s*>`, "i").exec(
+            s.slice(end + 1)
+          );
+          if (!closing) fail("原始文本块未结束");
+          const stop = end + 1 + closing.index + closing[0].length;
+          add(s.slice(i, stop));
+          i = stop;
+          continue;
+        }
+        add(expandTag(tag, scope2));
+        i = end + 1;
+        continue;
+      }
+      if (s[i] === "{") {
+        const end = braceEnd(s, i);
+        add(escapeText(textValue(evalExpr(s.slice(i + 1, end), scope2))));
+        i = end + 1;
+        continue;
+      }
+      const next = s.slice(i).search(/[<{]/);
+      if (next === 0) {
+        add(s[i++]);
+        continue;
+      }
+      if (next < 0) {
+        add(s.slice(i));
+        break;
+      }
+      add(s.slice(i, i + next));
+      i += next;
+    }
+    return out;
+  }
+  function expandStaticTemplates(raw) {
+    if (!raw.includes("{#each")) return raw;
+    return range(raw, /* @__PURE__ */ new Map(), { iterations: 0, chars: 0 }, 0);
+  }
   function rawForOriginal(m) {
     const p = m.content?.parts;
     let s = Array.isArray(p) ? p.map((x) => typeof x === "string" ? x : "[附件或非文本内容未导出]").join("\n\n") : "[非文本内容未导出]";
@@ -375,6 +901,24 @@
       if (s[i] === "<") {
         const tag = readTag(s, i);
         if (tag) {
+          if (tag.name === "svg" && !tag.closing) {
+            const block2 = readComponentBlock(s, i, tag);
+            if (block2) {
+              let expanded = null;
+              try {
+                expanded = expandStaticTemplates(block2.raw);
+              } catch {
+                out += "\n[图示包含无法静态展开的模板，未导出]\n";
+                i = block2.end;
+                continue;
+              }
+              if (expanded !== block2.raw) {
+                out += "\n" + cleanComponents(expanded) + "\n";
+                i = block2.end;
+                continue;
+              }
+            }
+          }
           if (tag.name === "svg") {
             if (tag.closing) svgDepth = Math.max(0, svgDepth - 1);
             else if (!tag.selfClosing) svgDepth++;
@@ -405,7 +949,10 @@
             "column",
             "stack",
             "list",
-            "list-item"
+            "list-item",
+            "grid",
+            "grid-item",
+            "button"
           ].includes(tag.name)) {
             out += "\n";
             i = tag.end;
@@ -418,7 +965,7 @@
             out += "\n";
             i = tag.end;
             continue;
-          } else if (["badge", "icon", "text", "caption"].includes(tag.name)) {
+          } else if (["badge", "icon", "text", "caption", "title"].includes(tag.name)) {
             if (tag.closing && (tag.name === "text" || tag.name === "caption"))
               out += "\n";
             i = tag.end;
@@ -713,6 +1260,60 @@
         i = tag.end;
         continue;
       }
+      if (name === "grid") {
+        if (tag.closing) out += "</span>";
+        else if (tag.selfClosing) out += '<span class="genui-grid"></span>';
+        else {
+          const attrs = parseTagAttributes(
+            rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "")
+          );
+          const read = (key) => {
+            const value = unquoteExpression(
+              attrs.find((a) => a.name === key)?.value || ""
+            );
+            return value;
+          };
+          const columns = read("columns");
+          const gap = read("gap");
+          const vars = [
+            /^[1-6]$/.test(columns) ? `--genui-columns:${columns}` : "",
+            /^\d+(?:\.\d+)?$/.test(gap) && Number(gap) <= 8 ? `--genui-gap:${gap}` : ""
+          ].filter(Boolean);
+          out += '<span class="genui-grid"' + (vars.length ? ` style="${vars.join(";")}"` : "") + ">";
+        }
+        i = tag.end;
+        continue;
+      }
+      if (name === "grid-item") {
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-grid-item"></span>' : '<span class="genui-grid-item">';
+        i = tag.end;
+        continue;
+      }
+      if (name === "title") {
+        if (tag.closing) out += "</span>";
+        else {
+          const attrs = parseTagAttributes(
+            rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, "")
+          );
+          const read = (key) => unquoteExpression(attrs.find((a) => a.name === key)?.value || "");
+          const size = read("size");
+          const color = read("color");
+          const classes = ["genui-title"];
+          if (/^(?:sm|md|lg|xl|2xl)$/.test(size))
+            classes.push("genui-title--" + size);
+          if (/^(?:success|warning|danger|info)$/.test(color))
+            classes.push("genui-title--" + color);
+          if (read("tabularNums") === "true") classes.push("genui-tabular");
+          out += '<span class="' + classes.join(" ") + '">' + (tag.selfClosing ? "</span>" : "");
+        }
+        i = tag.end;
+        continue;
+      }
+      if (name === "button") {
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-button"></span>' : '<span class="genui-button">';
+        i = tag.end;
+        continue;
+      }
       if (name === "spacer") {
         if (!tag.closing) out += '<span class="genui-spacer"></span>';
         i = tag.end;
@@ -731,7 +1332,7 @@
         continue;
       }
       if (name === "text" || name === "caption") {
-        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-text"></span>' : '<span class="genui-text">';
+        out += tag.closing ? "</span>" : tag.selfClosing ? '<span class="genui-text"></span>' : '<span class="' + (name === "caption" ? "genui-caption" : "genui-text") + '">';
         i = tag.end;
         continue;
       }
@@ -1035,18 +1636,82 @@
   }
   let componentCounter = 0;
   function componentToHtml(raw) {
-    const markup = componentMarkup(raw);
+    let expanded;
+    try {
+      expanded = expandStaticTemplates(raw);
+    } catch {
+      return '<span class="genui-component"><span class="genui-placeholder">[图示包含无法静态展开的模板，未导出]</span></span>';
+    }
+    const markup = componentMarkup(expanded);
     if (typeof document === "undefined")
-      return cleanComponents(raw).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return cleanComponents(expanded).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const tpl = document.createElement("template");
     tpl.innerHTML = markup;
     sanitizeComponentTree(tpl.content);
+    renderInlineMarkdown(tpl.content);
     const scope2 = "genui-" + componentCounter++;
     const ids = namespaceIds(tpl.content, scope2);
     rewriteComponentRefs(tpl.content, ids);
     for (const style2 of tpl.content.querySelectorAll("style"))
       style2.textContent = scopeCss(style2.textContent || "", "." + scope2, ids);
     return '<span class="genui-component ' + scope2 + '" data-genui-scope="' + scope2 + '">' + tpl.innerHTML + "</span>";
+  }
+  function renderInlineMarkdown(parent) {
+    const doc2 = parent.ownerDocument;
+    if (!doc2) return;
+    const walker = doc2.createTreeWalker(
+      parent,
+      doc2.defaultView?.NodeFilter.SHOW_TEXT ?? 4
+    );
+    const nodes = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const textNode = node;
+      if (textNode.parentElement?.closest("pre,code,style") || !textNode.nodeValue)
+        continue;
+      if (/\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\s]+\)/.test(textNode.nodeValue))
+        nodes.push(textNode);
+    }
+    for (const textNode of nodes) {
+      const value = textNode.nodeValue || "";
+      const fragment = doc2.createDocumentFragment();
+      const pattern = /\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+      let last = 0;
+      for (const match of value.matchAll(pattern)) {
+        const at = match.index || 0;
+        if (at > last) fragment.append(doc2.createTextNode(value.slice(last, at)));
+        if (match[1] !== void 0) {
+          const strong = doc2.createElement("strong");
+          strong.textContent = match[1];
+          fragment.append(strong);
+          renderInlineMarkdown(strong);
+        } else {
+          const label = match[2];
+          const href = match[3];
+          let url;
+          try {
+            url = new URL(href);
+          } catch {
+          }
+          if (url && (url.protocol === "https:" || url.protocol === "http:")) {
+            const anchor = doc2.createElement("a");
+            anchor.href = url.href;
+            anchor.target = "_blank";
+            anchor.rel = "noreferrer noopener";
+            anchor.textContent = label;
+            fragment.append(anchor);
+          } else {
+            const span = doc2.createElement("span");
+            span.className = "genui-attachment";
+            span.textContent = label + "（附件未导出）";
+            fragment.append(span);
+          }
+        }
+        last = at + match[0].length;
+      }
+      if (last < value.length)
+        fragment.append(doc2.createTextNode(value.slice(last)));
+      textNode.replaceWith(fragment);
+    }
   }
   function readComponentBlock(s, start, open2) {
     if (open2.selfClosing) return { end: open2.end, raw: s.slice(start, open2.end) };
@@ -1119,7 +1784,7 @@
       }
       if (s[i] === "<") {
         const tag = readTag(s, i);
-        if (tag && !tag.closing && (tag.name === "card" || tag.name === "svg")) {
+        if (tag && !tag.closing && ["card", "svg", "grid", "button", "title", "caption"].includes(tag.name)) {
           const block2 = readComponentBlock(s, i, tag);
           if (block2) {
             const key = "<genui-component-" + html2.size + ">";
@@ -1808,6 +2473,7 @@
     return '<span class="avatar avatar-' + key + '" data-role="' + key + '" role="img" aria-label="' + avatarNames[key] + '">' + avatarMarks[key] + "</span>";
   }
   const style = ':root{color-scheme:light}*{box-sizing:border-box}body{max-width:900px;margin:36px auto;padding:0 24px;font:16px/1.65 system-ui,-apple-system,sans-serif;color:#142231;background:#fff;overflow-wrap:anywhere}h1{font-size:27px}small{color:#486076}article{margin:20px 0;padding:16px;border:1px solid #d6e0e9;border-radius:10px}article h1{font-size:26px}article h2{font-size:23px}article h3{font-size:21px}article h4{font-size:19px}article h5{font-size:18px}article h6{font-size:17px}pre{background:#f1f5f8;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:ui-monospace,monospace}table{border-collapse:collapse;max-width:100%;width:100%;table-layout:fixed}td,th{border:1px solid #d6e0e9;padding:5px;text-align:left}blockquote{margin:8px 0;padding:0 12px;border-left:3px solid #a8bbce}a{color:#1b58a2}@page{size:A4;margin:16mm 13mm}@media print{body{margin:0;padding:0;max-width:none;font-size:10.5pt}article{border:none;margin:0 0 14pt;padding:0}h1,h2,h3{break-after:avoid-page}tr{break-inside:avoid-page}thead{display:table-header-group}}body{max-width:800px;color:#212121;background:#fff}article.user{border:0;background:#f4f4f4;border-radius:24px;max-width:80%;margin:24px 0 24px auto;padding:12px 20px}article.assistant{border:0;margin:24px 0;padding:0}article>h2:first-child{display:flex;align-items:center;gap:6px;font-size:13px;line-height:1.4;color:#676767;margin:0 0 8px}.avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;width:20px;height:20px;border-radius:50%;color:#fff;overflow:hidden}.avatar svg{display:block;width:20px;height:20px}.avatar-user{background:#1b58a2}.avatar-assistant{background:#142231}.genui-component{display:block;max-width:100%}.genui-card{display:block;margin:14px 0;padding:16px;border:1px solid #e5e7eb;border-radius:16px;background:#fff;box-shadow:0 1px 2px #0000000a}.genui-card>svg,.genui-component>svg{display:block;max-width:100%;height:auto}.genui-card>svg{width:100%}.genui-component>svg[width="100%"]{width:100%}.genui-row,.genui-box{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.genui-col,.genui-column,.genui-stack,.genui-list{display:flex;flex-direction:column;gap:8px}.genui-list-item{display:block}.genui-badge{display:inline-block;padding:1px 7px;border-radius:999px;background:#eef4fa;color:#385269;font-size:12px;line-height:1.5}.genui-spacer{display:inline-block;width:.75em}.genui-card .genui-spacer{width:1em}.genui-icon{display:inline-block;line-height:1;color:#486076}.code-block{margin:12px 0;border:1px solid #d6e0e9;border-radius:8px;background:#f1f5f8;overflow:hidden}.code-toolbar{display:none}.js .code-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid #d6e0e9;background:#e7eef4;color:#486076;font-size:12px;line-height:1.4}.code-language{font-family:ui-monospace,monospace}.copy-code{appearance:none;border:1px solid #b9c9d6;border-radius:6px;background:#fff;color:#1b58a2;font:inherit;line-height:1.4;padding:2px 10px;cursor:pointer}.copy-code:hover{background:#eef4fa}.copy-code:focus-visible{outline:2px solid #1b58a2;outline-offset:1px}.copy-code.copied{color:#17604d;border-color:#8bb9a7}.code-block pre{margin:0;padding:12px;border-radius:0;background:transparent}article.assistant p:not(:is(li,blockquote,table,pre) p):not(:has(math[display=block],.katex-display,section,eqn)){text-indent:2em;line-height:1.75;margin:.8em 0}article :is(h1,h2,h3,h4,h5,h6):not(article>h2:first-child){line-height:1.4;margin:1.2em 0 .5em}thead th{background:#f5f6f7;font-weight:600}@media print{.code-toolbar{display:none!important}.code-block{break-inside:avoid-page}.genui-card,.genui-component{break-inside:avoid-page}article.user{max-width:80%;margin:12pt 0 12pt auto;padding:8pt 12pt}article.assistant{margin:12pt 0;padding:0}}';
+  const componentStyles = ".genui-title{display:block;font-weight:650;line-height:1.45;margin:2px 0 4px;color:#142231;overflow-wrap:anywhere}.genui-title--sm{font-size:13px}.genui-title--md{font-size:15px}.genui-title--lg{font-size:18px}.genui-title--xl{font-size:22px}.genui-title--2xl{font-size:26px}.genui-title--success{color:#17604d}.genui-title--warning{color:#8a4b08}.genui-title--danger{color:#9b2c22}.genui-title--info{color:#1e4e79}.genui-tabular{font-variant-numeric:tabular-nums}.genui-grid{display:grid;grid-template-columns:repeat(var(--genui-columns,2),minmax(0,1fr));gap:calc(var(--genui-gap,2) * 8px);margin:12px 0;align-items:stretch}.genui-grid-item{display:block;min-width:0;padding:10px 12px;border:1px solid #d6e0e9;border-radius:10px;background:#f8fafb;overflow-wrap:anywhere}.genui-grid-item>.genui-text,.genui-grid-item>.genui-caption{display:block}.genui-caption{display:block;color:#486076;font-size:13px;margin-top:2px}.genui-button{display:inline-flex;align-items:center;padding:7px 14px;border:1px solid #a9c8e4;border-radius:999px;color:#1b58a2;font-size:14px;font-weight:600}.genui-attachment{color:#486076}.genui-placeholder{color:#486076}.genui-component .genui-spacer{display:inline-block;width:.5em}@media (max-width:520px){.genui-grid{grid-template-columns:1fr}}@media print{.genui-grid,.genui-grid-item,tr{break-inside:avoid-page}.genui-grid-item{border-color:#c9d5df}}";
   const script = [
     "(function(){",
     "  document.documentElement.classList.add('js');",
@@ -1851,7 +2517,7 @@
     return m.labels.length ? "[图片未导出：" + m.labels.join("、") + "]" : "";
   }
   function htmlFile(out) {
-    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; script-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;"><title>' + esc(out.title) + "</title><style>" + style + "</style><body><h1>" + esc(out.title) + "</h1><p><small>" + esc(out.meta) + "</small></p>" + out.ms.map(
+    return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; script-src &apos;unsafe-inline&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;"><title>' + esc(out.title) + "</title><style>" + style + componentStyles + "</style><body><h1>" + esc(out.title) + "</h1><p><small>" + esc(out.meta) + "</small></p>" + out.ms.map(
       (m) => '<article class="' + m.role + '" data-role="' + m.role + '"><h2>' + avatar(m.role) + "<span>" + labels[m.role] + "</span></h2>" + html(m.content) + (footer(m) ? "<p>" + esc(footer(m)) + "</p>" : "") + "</article>"
     ).join("") + '<script type="text/javascript">' + script + "<\/script></body></html>";
   }
@@ -1912,9 +2578,9 @@
     const f = document.createElement("iframe");
     f.setAttribute("sandbox", "allow-same-origin");
     f.style.cssText = "position:fixed;left:-10000px;top:0;width:900px;height:1400px;border:0;pointer-events:none";
-    const ready = new Promise((ok, fail) => {
+    const ready = new Promise((ok, fail2) => {
       f.onload = ok;
-      f.onerror = fail;
+      f.onerror = fail2;
     });
     f.srcdoc = htmlFile(out);
     document.body.appendChild(f);
@@ -1935,9 +2601,9 @@
       let n;
       while (n = walker.nextNode()) {
         if (!n.nodeValue?.trim()) continue;
-        const range = d.createRange();
-        range.selectNodeContents(n);
-        for (const r of range.getClientRects()) add(r);
+        const range2 = d.createRange();
+        range2.selectNodeContents(n);
+        for (const r of range2.getClientRects()) add(r);
       }
       for (const m of d.querySelectorAll("math, svg, hr"))
         add(m.getBoundingClientRect());

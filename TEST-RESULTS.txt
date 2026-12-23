@@ -1,10 +1,16 @@
-ChatGPT 单会话导出 0.4.0 — 验证记录
+ChatGPT 单会话导出 0.4.1 — 验证记录
 日期：2026-12-23
 
 npm run check
 - TypeScript: passed
 - Vite build: passed
-- Vitest: 10 test files passed; 116 tests passed
+- Vitest: 11 test files passed; 127 tests passed
+
+0.4.1 图示回归
+- 静态 each 循环、旧导出副本兼容、嵌套循环/索引、属性与文本转义通过
+- 无模板执行：函数、原型属性与引号属性注入被拒绝并显示安全占位
+- grid/title/button 与卡片内简单强调、链接、未导出附件正常渲染
+- 使用用户提供的导出 HTML 生成独立修复副本；原文件未改动
 
 可选浏览器检查：node scripts/verify-ui.mjs
 - Chromium，编译后的真实 userscript，合成会话与拦截 API（不访问真实用户数据）

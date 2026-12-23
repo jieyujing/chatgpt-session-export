@@ -1,3 +1,5 @@
+import { expandStaticTemplates } from "./staticTemplates";
+
 interface RawMessage {
   content?: { parts?: unknown };
   metadata?: { genui_components?: unknown };
@@ -419,6 +421,24 @@ function cleanComponents(s: string) {
     if (s[i] === "<") {
       const tag = readTag(s, i);
       if (tag) {
+        if (tag.name === "svg" && !tag.closing) {
+          const block = readComponentBlock(s, i, tag);
+          if (block) {
+            let expanded: string | null = null;
+            try {
+              expanded = expandStaticTemplates(block.raw);
+            } catch {
+              out += "\n[图示包含无法静态展开的模板，未导出]\n";
+              i = block.end;
+              continue;
+            }
+            if (expanded !== block.raw) {
+              out += "\n" + cleanComponents(expanded) + "\n";
+              i = block.end;
+              continue;
+            }
+          }
+        }
         if (tag.name === "svg") {
           if (tag.closing) svgDepth = Math.max(0, svgDepth - 1);
           else if (!tag.selfClosing) svgDepth++;
@@ -455,6 +475,9 @@ function cleanComponents(s: string) {
             "stack",
             "list",
             "list-item",
+            "grid",
+            "grid-item",
+            "button",
           ].includes(tag.name)
         ) {
           out += "\n";
@@ -468,7 +491,9 @@ function cleanComponents(s: string) {
           out += "\n";
           i = tag.end;
           continue;
-        } else if (["badge", "icon", "text", "caption"].includes(tag.name)) {
+        } else if (
+          ["badge", "icon", "text", "caption", "title"].includes(tag.name)
+        ) {
           if (tag.closing && (tag.name === "text" || tag.name === "caption"))
             out += "\n";
           i = tag.end;
@@ -798,6 +823,78 @@ function componentMarkup(raw: string): string {
       i = tag.end;
       continue;
     }
+    if (name === "grid") {
+      if (tag.closing) out += "</span>";
+      else if (tag.selfClosing) out += '<span class="genui-grid"></span>';
+      else {
+        const attrs = parseTagAttributes(
+          rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, ""),
+        );
+        const read = (key: string) => {
+          const value = unquoteExpression(
+            attrs.find((a) => a.name === key)?.value || "",
+          );
+          return value;
+        };
+        const columns = read("columns");
+        const gap = read("gap");
+        const vars = [
+          /^[1-6]$/.test(columns) ? `--genui-columns:${columns}` : "",
+          /^\d+(?:\.\d+)?$/.test(gap) && Number(gap) <= 8
+            ? `--genui-gap:${gap}`
+            : "",
+        ].filter(Boolean);
+        out +=
+          '<span class="genui-grid"' +
+          (vars.length ? ` style="${vars.join(";")}"` : "") +
+          ">";
+      }
+      i = tag.end;
+      continue;
+    }
+    if (name === "grid-item") {
+      out += tag.closing
+        ? "</span>"
+        : tag.selfClosing
+          ? '<span class="genui-grid-item"></span>'
+          : '<span class="genui-grid-item">';
+      i = tag.end;
+      continue;
+    }
+    if (name === "title") {
+      if (tag.closing) out += "</span>";
+      else {
+        const attrs = parseTagAttributes(
+          rawTag.replace(/^<[^\s/>]+/, "").replace(/\/?>$/, ""),
+        );
+        const read = (key: string) =>
+          unquoteExpression(attrs.find((a) => a.name === key)?.value || "");
+        const size = read("size");
+        const color = read("color");
+        const classes = ["genui-title"];
+        if (/^(?:sm|md|lg|xl|2xl)$/.test(size))
+          classes.push("genui-title--" + size);
+        if (/^(?:success|warning|danger|info)$/.test(color))
+          classes.push("genui-title--" + color);
+        if (read("tabularNums") === "true") classes.push("genui-tabular");
+        out +=
+          '<span class="' +
+          classes.join(" ") +
+          '">' +
+          (tag.selfClosing ? "</span>" : "");
+      }
+      i = tag.end;
+      continue;
+    }
+    if (name === "button") {
+      out += tag.closing
+        ? "</span>"
+        : tag.selfClosing
+          ? '<span class="genui-button"></span>'
+          : '<span class="genui-button">';
+      i = tag.end;
+      continue;
+    }
     if (name === "spacer") {
       if (!tag.closing) out += '<span class="genui-spacer"></span>';
       i = tag.end;
@@ -826,7 +923,9 @@ function componentMarkup(raw: string): string {
         ? "</span>"
         : tag.selfClosing
           ? '<span class="genui-text"></span>'
-          : '<span class="genui-text">';
+          : '<span class="' +
+            (name === "caption" ? "genui-caption" : "genui-text") +
+            '">';
       i = tag.end;
       continue;
     }
@@ -1190,15 +1289,22 @@ function rewriteComponentRefs(root: ParentNode, ids: Map<string, string>) {
 }
 let componentCounter = 0;
 function componentToHtml(raw: string): string {
-  const markup = componentMarkup(raw);
+  let expanded: string;
+  try {
+    expanded = expandStaticTemplates(raw);
+  } catch {
+    return '<span class="genui-component"><span class="genui-placeholder">[图示包含无法静态展开的模板，未导出]</span></span>';
+  }
+  const markup = componentMarkup(expanded);
   if (typeof document === "undefined")
-    return cleanComponents(raw)
+    return cleanComponents(expanded)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
   const tpl = document.createElement("template");
   tpl.innerHTML = markup;
   sanitizeComponentTree(tpl.content);
+  renderInlineMarkdown(tpl.content);
   const scope = "genui-" + componentCounter++;
   const ids = namespaceIds(tpl.content, scope);
   rewriteComponentRefs(tpl.content, ids);
@@ -1213,6 +1319,66 @@ function componentToHtml(raw: string): string {
     tpl.innerHTML +
     "</span>"
   );
+}
+/** Render only inline emphasis and links occurring in generated card text. */
+function renderInlineMarkdown(parent: Node): void {
+  const doc = parent.ownerDocument;
+  if (!doc) return;
+  const walker = doc.createTreeWalker(
+    parent,
+    doc.defaultView?.NodeFilter.SHOW_TEXT ?? 4,
+  );
+  const nodes: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const textNode = node as Text;
+    if (
+      textNode.parentElement?.closest("pre,code,style") ||
+      !textNode.nodeValue
+    )
+      continue;
+    if (/\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\s]+\)/.test(textNode.nodeValue))
+      nodes.push(textNode);
+  }
+  for (const textNode of nodes) {
+    const value = textNode.nodeValue || "";
+    const fragment = doc.createDocumentFragment();
+    const pattern = /\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+    let last = 0;
+    for (const match of value.matchAll(pattern)) {
+      const at = match.index || 0;
+      if (at > last) fragment.append(doc.createTextNode(value.slice(last, at)));
+      if (match[1] !== undefined) {
+        const strong = doc.createElement("strong");
+        strong.textContent = match[1];
+        fragment.append(strong);
+        renderInlineMarkdown(strong);
+      } else {
+        const label = match[2];
+        const href = match[3];
+        let url: URL | undefined;
+        try {
+          url = new URL(href);
+        } catch {}
+        if (url && (url.protocol === "https:" || url.protocol === "http:")) {
+          const anchor = doc.createElement("a");
+          anchor.href = url.href;
+          anchor.target = "_blank";
+          anchor.rel = "noreferrer noopener";
+          anchor.textContent = label;
+          fragment.append(anchor);
+        } else {
+          const span = doc.createElement("span");
+          span.className = "genui-attachment";
+          span.textContent = label + "（附件未导出）";
+          fragment.append(span);
+        }
+      }
+      last = at + match[0].length;
+    }
+    if (last < value.length)
+      fragment.append(doc.createTextNode(value.slice(last)));
+    textNode.replaceWith(fragment);
+  }
 }
 function readComponentBlock(
   s: string,
@@ -1296,7 +1462,11 @@ function protectComponents(s: string) {
     }
     if (s[i] === "<") {
       const tag = readTag(s, i);
-      if (tag && !tag.closing && (tag.name === "card" || tag.name === "svg")) {
+      if (
+        tag &&
+        !tag.closing &&
+        ["card", "svg", "grid", "button", "title", "caption"].includes(tag.name)
+      ) {
         const block = readComponentBlock(s, i, tag);
         if (block) {
           const key = "<genui-component-" + html.size + ">";
@@ -1329,4 +1499,11 @@ function cleanBadges(s: string) {
     .join("\n");
 }
 
-export { rawFor, cleanBoxes, cleanComponents, cleanBadges, protectComponents };
+export {
+  rawFor,
+  cleanBoxes,
+  cleanComponents,
+  cleanBadges,
+  protectComponents,
+  componentToHtml,
+};
